@@ -7,7 +7,7 @@ mapping projects. It is consumed by the [mobile](https://github.com/digidem/coma
 and [desktop](https://github.com/digidem/comapeo-desktop) CoMapeo apps, not run directly.
 It bundles Hypercore-based replication, a SQLite (Drizzle) indexing layer, encryption
 (`@comapeo/crypto`), project membership/invites (including over-the-internet invite
-links), a Fastify HTTP layer for serving blobs/icons/maps, and sync orchestration.
+links), a Fastify HTTP layer for serving blobs/icons, and sync orchestration.
 
 ## Language & Runtime
 
@@ -58,7 +58,7 @@ src/
   mapeo-manager.js    MapeoManager — top-level device object; owns client DB, projects, peers
   mapeo-project.js    MapeoProject — one project instance (cores, sync, membership, invites)
   fastify-controller.js  HTTP request handling / RPC bridge for the app
-  fastify-plugins/    Fastify route plugins: blobs.js, icons.js, maps.js
+  fastify-plugins/    Fastify route plugins: blobs.js, icons.js
   local-peers.js      LocalPeers — protomux-based peer RPC over (Noise) streams
   roles.js            Role IDs (creator/coordinator/member) and role helpers
   member-api.js       Membership operations (invite, accept, block, role changes)
@@ -161,7 +161,7 @@ streams of that shape.
 ### HTTP (Fastify)
 
 - The app passes in a Fastify instance; `MapeoManager` registers blob/icon/map plugins
-  under the `blobs`/`icons`/`maps` prefixes. `FastifyController` + `fastify-plugins/`
+  under the `blobs`/`icons` prefixes. `FastifyController` + `fastify-plugins/`
   implement the request handlers. Don't hardcode ports/URLs — resolve them (e.g.
   `getFastifyServerAddress`).
 
