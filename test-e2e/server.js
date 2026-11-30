@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import fsPromises from 'node:fs/promises'
 import pDefer from 'p-defer'
 import { pEvent } from 'p-event'
+import pTimeout from 'p-timeout'
 import { map } from 'iterpal'
 import {
   BLOCKED_ROLE_ID,
@@ -45,6 +46,13 @@ const USE_REMOTE_SERVER = Boolean(process.env.REMOTE_TEST_SERVER)
 // Set by CI, which saves each app's logs and then destroys it after the run
 const CI_FLY_APP_PREFIX = process.env.FLY_APP_PREFIX
 const FLY_APP_PREFIX = CI_FLY_APP_PREFIX ?? 'comapeo-cloud-test-local-'
+// The image self-hosters deploy, so remote tests run against the latest release
+const REMOTE_SERVER_IMAGE =
+  process.env.REMOTE_SERVER_IMAGE ??
+  'docker.io/communityfirst/comapeo-cloud:latest'
+const FLY_CONFIG_PATH = fileURLToPath(
+  new URL('./fixtures/fly.toml', import.meta.url)
+)
 const MULTI_DEVICE_TEST_TIMEOUT = USE_REMOTE_SERVER ? 10 * 60_000 : 60_000
 
 const comapeoCoreUrl = new URL('..', import.meta.url)
@@ -476,6 +484,42 @@ test('add server, remove server, check that it knows it got blocked', async (t) 
   )
 })
 
+test('removing a server over a slow connection still tells it that it is blocked', async (t) => {
+  // Slow uploads let the client sync the server's auth cores, and re-read its
+  // role, before its own auth cores reach the server
+  const manager = createManager('seed', t, {
+    makeWebsocket: (url) => delaySends(new WebSocket(url), 200),
+  })
+  await manager.setDeviceInfo({ name: 'manager', deviceType: 'mobile' })
+
+  const { server, serverBaseUrl } = await createLocalTestServer(t)
+
+  const projectId = await manager.createProject({ name: 'foo' })
+  const project = await manager.getProject(projectId)
+  await project.$member.addServerPeer(serverBaseUrl, {
+    dangerouslyAllowInsecureConnections: true,
+  })
+  const serverPeer = await findServerPeer(project)
+  assert(serverPeer, 'test setup: server peer exists')
+
+  await pTimeout(
+    project.$member.removeServerPeer(serverPeer.deviceId, {
+      dangerouslyAllowInsecureConnections: true,
+    }),
+    { milliseconds: 10_000, message: 'removeServerPeer timed out' }
+  )
+
+  // @ts-expect-error - does not exist on type
+  const serverManager = /** @type {MapeoManager} */ server.comapeo
+  const serverProject = await serverManager.getProject(projectId)
+  const serverMemberState = await findServerPeer(serverProject)
+  assert.equal(
+    serverMemberState?.role.roleId,
+    BLOCKED_ROLE_ID,
+    'server knows it is blocked'
+  )
+})
+
 test('connecting and then immediately disconnecting (and then immediately connecting again)', async (t) => {
   const manager = createManager('seed', t)
   await manager.setDeviceInfo({ name: 'manager', deviceType: 'mobile' })
@@ -637,19 +681,6 @@ async function createTestServer(t) {
  * @returns {Promise<RemoteTestServer>}
  */
 async function createRemoteTestServer(t) {
-  const comapeoCloudUrl = new URL(
-    './node_modules/@comapeo/cloud/',
-    comapeoCoreUrl
-  )
-  const cwd = fileURLToPath(comapeoCloudUrl)
-
-  installCloudServer ??= execa('npm', ['install', '--omit=dev'], {
-    cwd,
-    stdio: 'inherit',
-    timeout: 3 * 60_000,
-  })
-  await installCloudServer
-
   const appName = FLY_APP_PREFIX + Math.random().toString(36).slice(8)
 
   /**
@@ -658,7 +689,7 @@ async function createRemoteTestServer(t) {
    */
   const flyctl = (args, timeout = 3 * 60_000) => {
     log(t, `flyctl ${args.join(' ')}`)
-    return execa('flyctl', args, { cwd, stdio: 'inherit', timeout })
+    return execa('flyctl', args, { stdio: 'inherit', timeout })
   }
 
   await flyctl([
@@ -681,7 +712,7 @@ async function createRemoteTestServer(t) {
     appName,
   ])
 
-  // Fly's registry sometimes 404s the image push for a newly created app
+  // Retry transient Fly failures; a healthy deploy takes well under a minute
   const deployAttempts = 3
   for (let attempt = 1; ; attempt++) {
     try {
@@ -690,8 +721,10 @@ async function createRemoteTestServer(t) {
           'deploy',
           '--app',
           appName,
-          '--vm-memory',
-          '512',
+          '--config',
+          FLY_CONFIG_PATH,
+          '--image',
+          REMOTE_SERVER_IMAGE,
           '--wait-timeout',
           '3m',
           '-e',
@@ -699,7 +732,7 @@ async function createRemoteTestServer(t) {
           '-e',
           'DEBUG=mapeo:*',
         ],
-        6 * 60_000
+        4 * 60_000
       )
       break
     } catch (err) {
@@ -710,9 +743,6 @@ async function createRemoteTestServer(t) {
 
   return { type: 'remote', serverBaseUrl: `https://${appName}.fly.dev/` }
 }
-
-/** @type {undefined | Promise<unknown>} */
-let installCloudServer
 
 /**
  * @param {import('node:test').TestContext} t
@@ -762,6 +792,21 @@ async function createLocalTestServer(t) {
  */
 function log(t, message) {
   process.stderr.write(`${new Date().toISOString()} [${t.name}] ${message}\n`)
+}
+
+/**
+ * @param {WebSocket} ws
+ * @param {number} ms
+ * @returns {WebSocket}
+ */
+function delaySends(ws, ms) {
+  const send = /** @type {(...args: unknown[]) => void} */ (ws.send.bind(ws))
+  ws.send = (...args) => {
+    setTimeout(() => {
+      if (ws.readyState === ws.OPEN) send(...args)
+    }, ms)
+  }
+  return ws
 }
 
 /**
