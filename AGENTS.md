@@ -12,7 +12,8 @@ links), a Fastify HTTP layer for serving blobs/icons/maps, and sync orchestratio
 ## Language & Runtime
 
 - **Plain JavaScript (ESM)** — source is `.js`, no build step for JS. `import`/`export` only, never `require`.
-- **Node.js 18** (`.nvmrc` = `18`; CI runs `18.x` and `20.x`).
+- **Node.js 24** (`.nvmrc` = `24`, matching the Node in the mobile and desktop apps; CI runs
+  `24.x` and `26.x`).
 - Types are expressed via **JSDoc** comments and a few `.ts` type files (`src/types.ts`,
   `src/utils_types.d.ts`, `src/generated/*.ts`), checked by `tsc --noEmit` with `checkJs`.
   There is **no** `ts-node`/transpile step — you never run `.ts`.
@@ -153,6 +154,9 @@ streams of that shape.
 - `MapeoManager` and peers extend `TypedEmitter` (`tiny-typed-emitter`). Event maps are
   documented with `@typedef {...Events}` JSDoc (e.g. `MapeoManagerEvents`).
 - Internal control signals (sync stop/resume, etc.) are `Symbol`-keyed methods, not events.
+- **When adding an event, read [docs/development/events.md](docs/development/events.md).**
+  Key rule: an event that reports an error must emit a `KnownError` (coerce with
+  `ensureKnownError`) as the **only** argument.
 
 ### HTTP (Fastify)
 
@@ -261,6 +265,7 @@ yes, update it.
   for initial sync) must subscribe to `update` — a peer can reach a fully-synced state
   and disconnect inside a single throttle window, which the throttled `state` event
   would never report.
+- **Multi-line union JSDoc typedefs don't parse.** `@typedef {\n A\n | B\n} Name` spanning multiple comment lines fails under the project's TypeScript (5.6) with cryptic `TS1005: '}' expected`. Write the whole union type expression on a **single line** (long lines are fine — Prettier doesn't wrap comments). For readable unions, define single-line variant typedefs (`/** @typedef {Base & { status: 'x' }} VariantX */`) and union their names on one line (see `JoinRequest` in `src/invite/invite-link-joiner.js`).
 - **`node:assert` is banned** by lint — always `node:assert/strict`.
 - **Tests must not touch the network or real disk.** Use `:memory:` SQLite, `RAM` cores,
   and injected fakes (`makeWebsocket`, `coreStorage`, `swarm`).
