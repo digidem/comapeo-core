@@ -45,11 +45,12 @@ import {
 } from './utils.js'
 import { migrate } from './lib/drizzle-helpers.js'
 import { omit } from './lib/omit.js'
+import { InviteLinksApiForProject } from './invite/invite-links-api.js'
 import { MemberApi } from './member-api.js'
 import {
   SyncApi,
   kHandleDiscoveryKey,
-  kWaitForInitialSyncWithPeer,
+  kWaitForSyncWithPeer,
 } from './sync/sync-api.js'
 import { Logger } from './logger.js'
 import { IconApi } from './icon-api.js'
@@ -143,6 +144,7 @@ function createProjectLeftMock(target) {
 export class MapeoProject extends ReadyResource {
   #projectKey
   #deviceId
+  #getSwarmPublicKey
   #identityKeypair
   #coreManager
   #indexWriter
@@ -176,6 +178,7 @@ export class MapeoProject extends ReadyResource {
    * @param {string} opts.projectMigrationsFolder path for drizzle migration folder for project
    * @param {import('@comapeo/crypto').KeyManager} opts.keyManager mapeo/crypto KeyManager instance
    * @param {Buffer} opts.projectKey 32-byte public key of the project creator core
+   * @param {() => Buffer} opts.getSwarmPublicKey Get the current 32 byte public key used for hyperswarm connections
    * @param {Buffer} [opts.projectSecretKey] 32-byte secret key of the project creator core
    * @param {import('./generated/keys.js').EncryptionKeys} opts.encryptionKeys Encryption keys for each namespace
    * @param {import('drizzle-orm/better-sqlite3').BetterSQLite3Database} opts.sharedDb
@@ -184,6 +187,8 @@ export class MapeoProject extends ReadyResource {
    * @param {(mediaType: 'blobs' | 'icons') => Promise<string>} opts.getMediaBaseUrl
    * @param {(url: string) => WebSocket} [opts.makeWebsocket]
    * @param {import('./local-peers.js').LocalPeers} opts.localPeers
+   * @param {import('./invite/invite-links-api.js').InviteLinksApi} opts.inviteLinks
+   * @param {import('./invite/invite-link-rpc.js').InviteLinkRPC} opts.inviteLinkRPC
    * @param {boolean} opts.isArchiveDevice Whether this device is an archive device
    * @param {() => import('./schema/client.js').ProjectInfo | undefined} opts.getFallbackProjectInfo
    * @param {Logger} [opts.logger]
@@ -202,14 +207,18 @@ export class MapeoProject extends ReadyResource {
     getMediaBaseUrl,
     makeWebsocket = (url) => new WebSocket(url),
     localPeers,
+    inviteLinks,
+    inviteLinkRPC,
     logger,
     isArchiveDevice,
     getFallbackProjectInfo,
+    getSwarmPublicKey,
   }) {
     super()
 
     this.#l = Logger.create('project', logger)
     this.#deviceId = getDeviceId(keyManager)
+    this.#getSwarmPublicKey = getSwarmPublicKey
     this.#projectKey = projectKey
     this.#importingCategories = false
     this.#getFallbackProjectInfo = getFallbackProjectInfo
@@ -428,18 +437,36 @@ export class MapeoProject extends ReadyResource {
     this.#memberApi = new MemberApi({
       deviceId: this.#deviceId,
       roles: this.#roles,
-      coreOwnership: this.#coreOwnership,
       encryptionKeys,
-      getProjectName: this.#getProjectName.bind(this),
       projectKey,
       rpc: localPeers,
+      inviteLinks: new InviteLinksApiForProject(
+        this.#projectPublicId,
+        inviteLinks
+      ),
+      inviteLinkRPC,
+      getSwarmPublicKey: this.#getSwarmPublicKey,
       makeWebsocket,
       getReplicationStream,
-      waitForInitialSyncWithPeer: (deviceId, abortSignal) =>
-        this.$sync[kWaitForInitialSyncWithPeer](deviceId, abortSignal),
-      dataTypes: {
-        deviceInfo: this.#dataTypes.deviceInfo,
-        project: this.#dataTypes.projectSettings,
+      waitForSyncWithPeer: (deviceId, namespaces, abortSignal) =>
+        this.$sync[kWaitForSyncWithPeer](deviceId, namespaces, abortSignal),
+      getProjectSettings: () => this.$getProjectSettings(),
+      getDeviceInfo: async (deviceId) => {
+        try {
+          return await this.#dataTypes.deviceInfo.getByDocId(deviceId)
+        } catch (e) {
+          const configCoreId = await this.#coreOwnership.getCoreId(
+            deviceId,
+            'config'
+          )
+          return this.#dataTypes.deviceInfo.getByDocId(configCoreId)
+        }
+      },
+      setDeviceInfo: async (deviceId, deviceInfo) => {
+        await this.#dataTypes.deviceInfo[kCreateOrUpdateWithDocId](
+          deviceId,
+          deviceInfo
+        )
       },
       logger: this.#l,
     })
@@ -453,9 +480,7 @@ export class MapeoProject extends ReadyResource {
     this.#blobStore.on('error', (e) => {
       // Ignore hypercore inflight request cancellation
       if (ensureError(e).message.includes('REQUEST_CANCELLED')) return
-      // TODO: Handle this error in some way - this error will come from an
-      // unexpected error with background blob downloads
-      console.error('BlobStore error', e)
+      this.#l.log('BlobStore error: %o', e)
     })
 
     this.#blobApi = new BlobApi({
@@ -623,9 +648,11 @@ export class MapeoProject extends ReadyResource {
   }
 
   /**
+   * Clear up resources via ready-resource
    */
   async _close() {
     this.#l.log('closing project %h', this.#projectId)
+    await this.#memberApi.close()
     const dataStorePromises = []
     for (const dataStore of Object.values(this.#dataStores)) {
       dataStorePromises.push(dataStore.close())
@@ -890,7 +917,7 @@ export class MapeoProject extends ReadyResource {
         /** @param {Buffer} discoveryKey */
         ondiscoverykey: async (discoveryKey) => {
           const protomux =
-            /** @type {import('protomux')<import('@hyperswarm/secret-stream')>} */ (
+            /** @type {import('./local-peers.js').PeerProtomux} */ (
               replicationStream.noiseStream.userData
             )
           this.#syncApi[kHandleDiscoveryKey](discoveryKey, protomux)
