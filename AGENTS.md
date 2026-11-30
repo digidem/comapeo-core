@@ -17,8 +17,7 @@ npx prettier --check src/roles.js        # the files you changed
 npm test                                 # everything; several minutes
 ```
 
-- CI runs `npm test` on Node 18 and 20, so code in `src/` has to run on Node 18.
-- On macOS use Node 20 or later, whatever `.nvmrc` says: on Node 18 `sodium-native` fails to load with `conditions.with is not a function`.
+- `.nvmrc` is `24`, the Node in the mobile and desktop apps. CI runs `npm test` on Node 24 and 26, so code in `src/` has to run on Node 24.
 - The pre-commit hook runs eslint and `prettier --check` on staged files. It does not type-check or run tests.
 - `docs/` is ignored by Prettier and ESLint.
 - Generated and checked in; edit the source, not the output: `src/generated/` (from `proto/*.proto` with `npm run protobuf`, which deletes `src/generated/` before regenerating), `drizzle/` (from `src/schema/` with `npm run db:generate:project` or `:client`, which fail today; see `docs/development/setup.md`), `src/intl/iso639.js`.

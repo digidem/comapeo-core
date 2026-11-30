@@ -4,9 +4,8 @@ CoMapeo Core is JavaScript (ES modules) with JSDoc types checked by `tsc`; the h
 
 ## Node and install
 
-- `.nvmrc` says `18`. `package.json` has no `engines` field. `@types/node` is `^18.19.54`.
-- CI (`.github/workflows/node.yml`) runs Node 18.x and 20.x; `server-test.yml` runs 20.x. Node 22 and later are not in CI.
-- On macOS, Node 18 cannot load `sodium-native`: importing it fails with `conditions.with is not a function` (checked with 18.20.8; Node 20.20.2 loads it). Node 18 on Linux passes in CI.
+- `.nvmrc` says `24`, matching the Node in the mobile and desktop apps. `package.json` has no `engines` field. `@types/node` is `^24.19.2`.
+- CI (`.github/workflows/node.yml`) runs Node 24.x and 26.x; `server-test.yml` uses `.nvmrc`.
 - On Node 24 (checked with 24.22.2 after a fresh `npm ci`), `lint`, `type`, `build:types`, `test:types`, `protobuf` and the individual unit and e2e files that were tried all pass.
 - `better-sqlite3` is a compiled addon. Loading it under a different Node major from the one that installed it fails with `ERR_DLOPEN_FAILED ... compiled against a different Node.js version using NODE_MODULE_VERSION` (checked: installed under 24, loaded under 20). The error message itself suggests re-installing; a fresh `npm ci` under the Node in use does that.
 - The `prepare` script (`husky install`) sets `core.hooksPath` to `.husky` on install. `.husky/post-checkout` and `post-merge` only print a reminder when `package-lock.json` changed.
