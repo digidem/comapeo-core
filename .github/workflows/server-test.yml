@@ -18,8 +18,8 @@ defaults:
     shell: bash
 
 jobs:
-  # Job id is `build` because main's branch protection requires a check of that name
-  build:
+  server-e2e:
+    name: Server e2e test
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
