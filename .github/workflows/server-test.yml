@@ -18,8 +18,8 @@ defaults:
     shell: bash
 
 jobs:
-  # Job id is `build` because main's branch protection requires a check of that name
-  build:
+  server-e2e:
+    name: Server e2e test
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -30,10 +30,15 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: 20.x
+          node-version-file: .nvmrc
       - uses: superfly/flyctl-actions/setup-flyctl@master
       - run: npm ci
       - run: npm run build --if-present
+      # The remote tests deploy a mutable tag, so record which image it was
+      - name: Show comapeo-cloud image
+        run: |
+          curl -fsS https://hub.docker.com/v2/repositories/communityfirst/comapeo-cloud/tags/latest \
+            | jq -r '"communityfirst/comapeo-cloud:latest \(.digest) pushed \(.last_updated)"' || true
       - name: Run server tests
         # A step timeout, unlike the job timeout, still lets the steps below run
         timeout-minutes: 25
