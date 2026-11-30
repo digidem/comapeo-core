@@ -388,7 +388,7 @@ export class SyncApi extends TypedEmitter {
       !this.#wantsToSyncData &&
       psc.isDataSyncEnabled &&
       !finishing?.isIdle &&
-      !isSyncedWithPeer(namespaceSyncState, psc, DATA_NAMESPACES)
+      !isDataSyncedWithPeer(namespaceSyncState, psc)
     if (!shouldFinish) {
       this.#endFinishing(psc)
       return false
@@ -955,16 +955,15 @@ function isSynced(state, type, peerSyncControllers) {
 }
 
 /**
- * Is sync with this peer finished in both directions for these namespaces? A
- * namespace the peer is not replicating with us ('stopped') counts as
- * finished: nothing can move on it either way.
+ * Is data sync with this peer finished in both directions? A data namespace
+ * the peer is not replicating with us ('stopped') counts as finished: nothing
+ * can move on it either way.
  *
  * @param {import('./sync-state.js').State} state
  * @param {PeerSyncController} psc
- * @param {ReadonlyArray<import('../types.js').Namespace>} namespaces
  */
-function isSyncedWithPeer(state, psc, namespaces) {
-  for (const ns of namespaces) {
+function isDataSyncedWithPeer(state, psc) {
+  for (const ns of DATA_NAMESPACES) {
     if (psc.syncCapability[ns] === 'blocked') continue
     const remoteState = getOwn(state[ns].remoteStates, psc.peerId)
     if (!remoteState) continue
@@ -985,7 +984,7 @@ function isSyncedWithPeer(state, psc, namespaces) {
 
 /**
  * Is sync with this peer finished for every namespace it should be
- * replicating at its sync level? Unlike {@link isSyncedWithPeer}, a namespace
+ * replicating at its sync level? Unlike {@link isDataSyncedWithPeer}, a namespace
  * that is not open yet ('stopped') is not finished: the peer has been set to
  * a level that includes it, so it is still opening.
  *
