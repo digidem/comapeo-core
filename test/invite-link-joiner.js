@@ -480,7 +480,7 @@ test('connection close: peer disconnects during initial sync', async () => {
   ctx.connection.end()
 })
 
-test('RPC ack timeout during join is reported as a connection error', async () => {
+test('An RPCAckTimeoutError from accept is reported as a connection error', async () => {
   const ctx = makeTestContext()
   const acceptGate = Promise.reject(
     new RPCAckTimeoutError({ type: 'InviteResponseAck' })

@@ -675,8 +675,11 @@ export class MemberApi extends TypedEmitter {
       await this.#rpc.sendInvite(deviceId, invite)
       return await responsePromise
     } catch (e) {
-      // The invitee may have the invite even though its ack never arrived
-      if (e instanceof RPCAckTimeoutError) sendCancel()
+      if (e instanceof RPCAckTimeoutError) {
+        // The invitee may have the invite even though its ack never arrived
+        if (!signal.aborted) sendCancel()
+        throw e
+      }
       if (e instanceof Error && e.name === 'AbortError') {
         this.#l.log('ERROR: Timed out sending invite', e)
         throw new InviteAbortedError()

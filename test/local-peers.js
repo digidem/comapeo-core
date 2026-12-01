@@ -14,7 +14,7 @@ import {
 } from '../src/generated/rpc.js'
 import { pEvent } from 'p-event'
 import pTimeout from 'p-timeout'
-import { setImmediate, setTimeout } from 'node:timers/promises'
+import { setImmediate, setTimeout as delay } from 'node:timers/promises'
 import {
   RPCAckTimeoutError,
   RPCDisconnectBeforeSendingError,
@@ -477,7 +477,7 @@ test('Ack timeout starts after the message has drained', async (t) => {
     () => (settled = true)
   )
 
-  await setTimeout(ackTimeoutMs * 3)
+  await delay(ackTimeoutMs * 3)
   assert.equal(settled, false, 'still waiting for drain')
 
   restoreWrite()
