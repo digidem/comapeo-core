@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import fsPromises from 'node:fs/promises'
 import { pEvent } from 'p-event'
-import comapeoServer from '@comapeo/cloud'
+import * as comapeoCloud from '@comapeo/cloud'
 import { fileURLToPath } from 'node:url'
 import { temporaryDirectory } from 'tempy'
 
@@ -236,8 +236,7 @@ export async function createLocalTestServer(t) {
   }
   t.after(closeDirs)
 
-  const server = createFastify()
-  server.register(comapeoServer, {
+  const serverOptions = {
     rootKey: randomBytes(16),
     projectMigrationsFolder,
     clientMigrationsFolder,
@@ -245,7 +244,14 @@ export async function createLocalTestServer(t) {
     coreStorage,
     serverName: 'test server',
     serverBearerToken: 'ignored',
-  })
+  }
+  // From 1.0, @comapeo/cloud runs on Fastify 5 and creates its own instance.
+  // Drop the fallback once the devDependency is on 1.0 or later.
+  /** @type {any} */
+  const cloud = comapeoCloud
+  const server = cloud.createServer
+    ? cloud.createServer(serverOptions)
+    : createFastify().register(cloud.default, serverOptions)
   const serverBaseUrl = await server.listen()
   t.after(() => server.close())
   return { type: 'local', server, serverBaseUrl }
