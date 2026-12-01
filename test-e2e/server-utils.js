@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url'
 import { temporaryDirectory } from 'tempy'
 
 /** @import { FastifyInstance } from 'fastify' */
+/** @import { MapeoManager } from '../src/mapeo-manager.js' */
+/** @import { MapeoProject } from '../src/mapeo-project.js' */
 /** @import { MemberInfo } from '../src/member-api.js' */
 /** @import { State as SyncState } from '../src/sync/sync-api.js' */
 
@@ -27,6 +29,19 @@ const LOCAL_SERVER_IMAGE = process.env.LOCAL_SERVER_IMAGE
 
 if (USE_REMOTE_SERVER && LOCAL_SERVER_IMAGE) {
   throw new Error('Set only one of REMOTE_TEST_SERVER and LOCAL_SERVER_IMAGE')
+}
+
+if (LOCAL_SERVER_IMAGE) {
+  // Pulled here so that the download does not count against a test's timeout
+  const { failed } = await execa(
+    'docker',
+    ['image', 'inspect', LOCAL_SERVER_IMAGE],
+    { reject: false }
+  )
+  if (failed) {
+    process.stderr.write(`docker pull ${LOCAL_SERVER_IMAGE}\n`)
+    await execa('docker', ['pull', LOCAL_SERVER_IMAGE])
+  }
 }
 
 export const MULTI_DEVICE_TEST_TIMEOUT = USE_REMOTE_SERVER
@@ -142,6 +157,19 @@ async function createRemoteTestServer(t) {
  */
 async function createDockerTestServer(t, image) {
   const name = 'comapeo-core-test-' + randomBytes(4).toString('hex')
+  // Registered first, because a failed `docker run` can leave a container
+  t.after(async () => {
+    // @ts-ignore `passed` is missing from some versions of @types/node
+    if (!t.passed) {
+      const { all } = await execa('docker', ['logs', '--tail', '100', name], {
+        all: true,
+        reject: false,
+      })
+      log(t, `last server logs of ${name}:\n${all}`)
+    }
+    await execa('docker', ['rm', '--force', name], { reject: false })
+  })
+
   log(t, `docker run ${image} as ${name}`)
   // No data volume: a named volume is not writable by the 0.4.0 image's user
   await execa('docker', [
@@ -157,7 +185,6 @@ async function createDockerTestServer(t, image) {
     'SERVER_NAME=test server',
     image,
   ])
-  t.after(() => execa('docker', ['rm', '--force', name]))
 
   const { stdout } = await execa('docker', ['port', name, '8080/tcp'])
   const { port } = new URL('http://' + stdout.split('\n')[0])
@@ -167,8 +194,7 @@ async function createDockerTestServer(t, image) {
   const deadline = Date.now() + 60_000
   while (!(await isHealthy(serverBaseUrl))) {
     if (Date.now() > deadline) {
-      const { all } = await execa('docker', ['logs', name], { all: true })
-      throw new Error(`Server ${name} did not become healthy:\n${all}`)
+      throw new Error(`Server ${name} did not become healthy`)
     }
     await delay(500)
   }
@@ -237,23 +263,17 @@ export function log(t, message) {
 }
 
 /**
- * Typed loosely so that projects from older versions of core are accepted.
- *
- * @param {{ $member: { getMany(opts: { includeLeft: true }): Promise<Pick<MemberInfo, 'deviceType'>[]> } }} project
+ * @param {MapeoProject} project
+ * @returns {Promise<undefined | MemberInfo>}
  */
 export async function findServerPeer(project) {
-  const members = /** @type {MemberInfo[]} */ (
-    await project.$member.getMany({ includeLeft: true })
+  return (await project.$member.getMany({ includeLeft: true })).find(
+    (member) => member.deviceType === 'selfHostedServer'
   )
-  return members.find((member) => member.deviceType === 'selfHostedServer')
 }
 
 /**
- * @param {{
- *   listLocalPeers(): Promise<{ status: string }[]>
- *   on(event: 'local-peers', listener: () => unknown): unknown
- *   off(event: 'local-peers', listener: () => unknown): unknown
- * }} manager
+ * @param {MapeoManager} manager
  * @returns {Promise<void>}
  */
 export function waitForNoPeersToBeConnected(manager) {
@@ -273,7 +293,7 @@ export function waitForNoPeersToBeConnected(manager) {
 }
 
 /**
- * @param {{ $sync: import('node:events').EventEmitter & { getState(): SyncState } }} project
+ * @param {MapeoProject} project
  * @param {string} serverDeviceId
  * @returns {Promise<void>}
  */
