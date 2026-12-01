@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import pDefer from 'p-defer'
+import { pEvent } from 'p-event'
 import pTimeout from 'p-timeout'
 import { map } from 'iterpal'
 import {
