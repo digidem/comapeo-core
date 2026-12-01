@@ -315,57 +315,9 @@ export async function createOldManagerOnVersion2_0_1(seed, t, overrides = {}) {
 
 // To add support for other versions of @comapeo/core:
 // 1. Install the version with `npm install -D @comapeo/coreX.Y.Z@npm:@comapeo/core@X.Y.Z`
-// 2. Add an overload to the `createOldManager` function below
+// 2. For a typed manager, add an overload to the `createOldManager` function below
 // It's best to use the version that was in the previous release of the mobile and/or desktop apps.
 
-/**
- * @overload
- * @param {'7.5.2'} version
- * @param {import('node:test').TestContext} t
- * @param {string} seed
- * @param {Partial<ConstructorParameters<typeof import('@comapeo/core7.5.2').MapeoManager>[0]>} [overrides]
- * @returns {Promise<import('@comapeo/core7.5.2').MapeoManager>}
- */
-/**
- * @overload
- * @param {'7.4.0'} version
- * @param {import('node:test').TestContext} t
- * @param {string} seed
- * @param {Partial<ConstructorParameters<typeof import('@comapeo/core7.4.0').MapeoManager>[0]>} [overrides]
- * @returns {Promise<import('@comapeo/core7.4.0').MapeoManager>}
- */
-/**
- * @overload
- * @param {'7.1.0'} version
- * @param {import('node:test').TestContext} t
- * @param {string} seed
- * @param {Partial<ConstructorParameters<typeof import('@comapeo/core7.1.0').MapeoManager>[0]>} [overrides]
- * @returns {Promise<import('@comapeo/core7.1.0').MapeoManager>}
- */
-/**
- * @overload
- * @param {'5.5.0'} version
- * @param {import('node:test').TestContext} t
- * @param {string} seed
- * @param {Partial<ConstructorParameters<typeof import('@comapeo/core5.5.0').MapeoManager>[0]>} [overrides]
- * @returns {Promise<import('@comapeo/core5.5.0').MapeoManager>}
- */
-/**
- * @overload
- * @param {'5.4.1'} version
- * @param {import('node:test').TestContext} t
- * @param {string} seed
- * @param {Partial<ConstructorParameters<typeof import('@comapeo/core5.4.1').MapeoManager>[0]>} [overrides]
- * @returns {Promise<import('@comapeo/core5.4.1').MapeoManager>}
- */
-/**
- * @overload
- * @param {'5.2.1'} version
- * @param {import('node:test').TestContext} t
- * @param {string} seed
- * @param {Partial<ConstructorParameters<typeof import('@comapeo/core5.2.1').MapeoManager>[0]>} [overrides]
- * @returns {Promise<import('@comapeo/core5.2.1').MapeoManager>}
- */
 /**
  * @overload
  * @param {'4.1.4'} version
@@ -381,6 +333,16 @@ export async function createOldManagerOnVersion2_0_1(seed, t, overrides = {}) {
  * @param {string} seed
  * @param {Partial<ConstructorParameters<typeof import('@comapeo/core2.0.1').MapeoManager>[0]>} [overrides]
  * @returns {Promise<import('@comapeo/core2.0.1').MapeoManager>}
+ */
+/**
+ * Any other installed version, untyped
+ *
+ * @overload
+ * @param {string} version
+ * @param {import('node:test').TestContext} t
+ * @param {string} seed
+ * @param {any} [overrides]
+ * @returns {Promise<any>}
  */
 /**
  * @param {string} version

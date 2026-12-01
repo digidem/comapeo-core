@@ -30,12 +30,12 @@ LOCAL_SERVER_IMAGE=ghcr.io/digidem/comapeo-cloud-ci:<tag> \
 ```
 
 To test against an image built for another architecture, also set
-`DOCKER_DEFAULT_PLATFORM`, for example `linux/amd64`.
+`DOCKER_DEFAULT_PLATFORM`, for example `linux/amd64`. When a test fails, the
+last lines of its server's logs are printed.
 
 When an app release ships a new version of core, add it as a devDependency
-alias (`npm install -D --save-exact @comapeo/coreX.Y.Z@npm:@comapeo/core@X.Y.Z`),
-add a `createOldManager` overload in `test-e2e/utils.js`, and add it to
-`SHIPPED_VERSIONS` in `test-e2e/cloud-compat.js`.
+alias (`npm install -D --save-exact @comapeo/coreX.Y.Z@npm:@comapeo/core@X.Y.Z`)
+and add it to `SHIPPED_VERSIONS` in `test-e2e/cloud-compat.js`.
 
 ## How to write tests
 

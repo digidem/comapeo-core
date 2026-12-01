@@ -21,17 +21,10 @@ import {
 /** @import { MapeoProject } from '../src/mapeo-project.js' */
 
 // Versions of core in app releases that people still use. Each must be a
-// devDependency alias and have a `createOldManager` overload.
-const SHIPPED_VERSIONS = /** @type {const} */ ([
-  '5.2.1',
-  '5.4.1',
-  '5.5.0',
-  '7.1.0',
-  '7.4.0',
-  '7.5.2',
-])
+// devDependency alias, `@comapeo/coreX.Y.Z`.
+const SHIPPED_VERSIONS = ['5.2.1', '5.4.1', '5.5.0', '7.1.0', '7.4.0', '7.5.2']
 
-for (const version of /** @type {const} */ ([...SHIPPED_VERSIONS, 'current'])) {
+for (const version of [...SHIPPED_VERSIONS, 'current']) {
   test(
     `@comapeo/core ${version} can add a server and sync through it`,
     { timeout: MULTI_DEVICE_TEST_TIMEOUT },
@@ -92,6 +85,10 @@ for (const version of /** @type {const} */ ([...SHIPPED_VERSIONS, 'current'])) {
       await waitForSyncWithServer(clientProject, serverDeviceId)
       clientProject.$sync.disconnectServers()
       clientProject.$sync.stop()
+      await assert.rejects(
+        () => currentProject.observation.getByDocId(fromClient.docId),
+        'current client only gets the data from the server'
+      )
 
       log(t, 'current syncs with server')
       currentProject.$sync.start()
@@ -113,17 +110,14 @@ for (const version of /** @type {const} */ ([...SHIPPED_VERSIONS, 'current'])) {
  * Older managers are typed as the current one: the test only uses APIs that
  * every shipped version has.
  *
- * @param {typeof SHIPPED_VERSIONS[number] | 'current'} version
+ * @param {string} version
  * @param {import('node:test').TestContext} t
  * @returns {Promise<MapeoManager>}
  */
 async function createClient(version, t) {
   if (version === 'current') return createManager('client', t)
-  const manager = /** @type {MapeoManager} */ (
-    /** @type {unknown} */ (
-      await createOldManager(/** @type {'5.2.1'} */ (version), t, 'client')
-    )
-  )
+  /** @type {MapeoManager} */
+  const manager = await createOldManager(version, t, 'client')
   t.after(() => manager.close())
   return manager
 }
@@ -143,7 +137,7 @@ function waitForDoc(project, docId) {
  * @param {() => Promise<boolean>} check
  * @param {string} description
  */
-async function waitUntil(check, description, timeout = 60_000) {
+async function waitUntil(check, description, timeout = 30_000) {
   const deadline = Date.now() + timeout
   while (!(await check())) {
     if (Date.now() > deadline) throw new Error(`Timed out: ${description}`)
