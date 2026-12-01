@@ -18,6 +18,28 @@ defaults:
     shell: bash
 
 jobs:
+  # A core release should have been tested against the latest server release,
+  # so this fails on release PRs. On other PRs it only warns, so that a
+  # comapeo-cloud release does not block unrelated work.
+  image-list:
+    name: Latest comapeo-cloud release is tested
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          LEVEL: ${{ startsWith(github.head_ref, 'release/') && 'error' || 'warning' }}
+        run: |
+          file=.github/workflows/server-release-test.yml
+          tag=$(gh api repos/digidem/comapeo-cloud/releases/latest --jq .tag_name)
+          image="ghcr.io/digidem/comapeo-cloud:${tag#v}"
+          if sed 's/^ *//' "$file" | grep -Fxq -- "- $image"; then
+            exit 0
+          fi
+          echo "::$LEVEL::$image is not in the image list in $file"
+          [ "$LEVEL" = warning ]
+
   server-release-e2e:
     name: Server e2e test (${{ matrix.image }})
     runs-on: ubuntu-latest

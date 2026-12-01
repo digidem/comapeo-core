@@ -1,4 +1,4 @@
-import { execa } from 'execa'
+import { execa, execaSync } from 'execa'
 import createFastify from 'fastify'
 import { randomBytes } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -43,6 +43,18 @@ if (LOCAL_SERVER_IMAGE) {
     process.stderr.write(`docker pull ${LOCAL_SERVER_IMAGE}\n`)
     await execa('docker', ['pull', LOCAL_SERVER_IMAGE])
   }
+}
+
+/** @type {Set<string>} */
+const containers = new Set()
+// Test hooks do not run when the process is interrupted
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => {
+    if (containers.size > 0) {
+      execaSync('docker', ['rm', '--force', ...containers], { reject: false })
+    }
+    process.exit(1)
+  })
 }
 
 export const MULTI_DEVICE_TEST_TIMEOUT = USE_REMOTE_SERVER
@@ -156,7 +168,9 @@ async function createDockerTestServer(t, image) {
       log(t, `last server logs of ${name}:\n${all}`)
     }
     await execa('docker', ['rm', '--force', name], { reject: false })
+    containers.delete(name)
   })
+  containers.add(name)
 
   log(t, `docker run ${image} as ${name}`)
   // No data volume: a named volume is not writable by the 0.4.0 image's user

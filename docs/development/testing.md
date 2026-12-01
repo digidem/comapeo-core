@@ -30,7 +30,9 @@ last lines of its server's logs are printed.
 
 CI runs `server.js` against each released comapeo-cloud image listed in
 `.github/workflows/server-release-test.yml`, so that a core release is checked
-against the server versions that may be deployed. Add new releases there.
+against the server versions that may be deployed. Add new releases there: a
+release pull request fails while the latest comapeo-cloud release is missing
+from the list, and other pull requests show a warning.
 
 ## How to write tests
 
