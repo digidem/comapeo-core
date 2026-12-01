@@ -462,7 +462,7 @@ test('Ack received while waiting for drain resolves send', async (t) => {
   await pTimeout(sendPromise, { milliseconds: 1000 })
 })
 
-test('Disconnect while waiting for drain and ack rejects send', async () => {
+test('Disconnect while waiting for drain rejects with the before-sending error', async () => {
   const { r1, r2, destroy } = await connectR1ToAckingPeer()
 
   const peer = r1.peers[0]
@@ -483,10 +483,12 @@ test('Disconnect while waiting for drain and ack rejects send', async () => {
     pTimeout(sendPromise, { milliseconds: 1000 }),
     RPCDisconnectBeforeSendingError
   )
+  // Surface an unhandled rejection from the ack waiter in this test
+  await setImmediate()
 })
 
 /**
- * Connect two LocalPeers where only r1 learns that its peer supports acks
+ * Connect two LocalPeers where r1 knows its peer supports acks
  */
 async function connectR1ToAckingPeer() {
   const r1 = new LocalPeers()
@@ -511,7 +513,8 @@ async function connectR1ToAckingPeer() {
 
 /**
  * Make writes to the stream report backpressure while still writing the data,
- * so senders wait for a 'drain' event that only the test emits.
+ * so senders wait for a 'drain' event that only the test emits. A real backed-up
+ * stream drains before the ack can return, so it cannot force this ordering.
  * @param {{ write: (...args: any[]) => boolean }} stream
  * @returns {() => void} restores the original write method
  */
