@@ -6,11 +6,8 @@ TODO!
 
 ### Server tests
 
-`test-e2e/server.js` and `test-e2e/cloud-compat.js` test clients against a
-[comapeo-cloud](https://github.com/digidem/comapeo-cloud) server.
-`cloud-compat.js` checks that each version of core shipped in an app release
-can add the server to a project and sync with the current version through it.
-The server runs in one of three ways:
+`test-e2e/server.js` tests clients against a
+[comapeo-cloud](https://github.com/digidem/comapeo-cloud) server. The server runs in one of three ways:
 
 | Environment                              | Server                                                                                   |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------- |
@@ -26,16 +23,18 @@ comapeo-cloud's CI tests a candidate image like this:
 ```sh
 npm ci
 LOCAL_SERVER_IMAGE=ghcr.io/digidem/comapeo-cloud-ci:<tag> \
-  node --test --test-force-exit test-e2e/server.js test-e2e/cloud-compat.js
+  node --test --test-force-exit test-e2e/server.js
 ```
 
 To test against an image built for another architecture, also set
 `DOCKER_DEFAULT_PLATFORM`, for example `linux/amd64`. When a test fails, the
 last lines of its server's logs are printed.
 
-When an app release ships a new version of core, add it as a devDependency
-alias (`npm install -D --save-exact @comapeo/coreX.Y.Z@npm:@comapeo/core@X.Y.Z`)
-and add it to `SHIPPED_VERSIONS` in `test-e2e/cloud-compat.js`.
+Core's CI runs `server.js` against each released comapeo-cloud image
+(`.github/workflows/server-release-test.yml`), so that a core release is checked
+against the server versions that may be deployed. The list of images is in the
+workflow file; add each comapeo-cloud release to it. Pre-releases are not
+included.
 
 ## How to write tests
 

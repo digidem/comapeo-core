@@ -315,7 +315,7 @@ export async function createOldManagerOnVersion2_0_1(seed, t, overrides = {}) {
 
 // To add support for other versions of @comapeo/core:
 // 1. Install the version with `npm install -D @comapeo/coreX.Y.Z@npm:@comapeo/core@X.Y.Z`
-// 2. For a typed manager, add an overload to the `createOldManager` function below
+// 2. Add an overload to the `createOldManager` function below
 // It's best to use the version that was in the previous release of the mobile and/or desktop apps.
 
 /**
@@ -333,16 +333,6 @@ export async function createOldManagerOnVersion2_0_1(seed, t, overrides = {}) {
  * @param {string} seed
  * @param {Partial<ConstructorParameters<typeof import('@comapeo/core2.0.1').MapeoManager>[0]>} [overrides]
  * @returns {Promise<import('@comapeo/core2.0.1').MapeoManager>}
- */
-/**
- * Any other installed version, untyped
- *
- * @overload
- * @param {string} version
- * @param {import('node:test').TestContext} t
- * @param {string} seed
- * @param {any} [overrides]
- * @returns {Promise<any>}
  */
 /**
  * @param {string} version
