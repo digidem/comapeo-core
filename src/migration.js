@@ -76,8 +76,7 @@ async function calculateCoreSizes(storagePath) {
   for (const entry of allEntries) {
     if (!entry.isDirectory()) continue
 
-    // entry.path is the parent directory, entry.name is the directory name
-    const fullPath = path.join(entry.path ?? entry.parentPath, entry.name)
+    const fullPath = path.join(entry.parentPath, entry.name)
     const relativePath = path.relative(coresDir, fullPath)
     const depth = relativePath.split(path.sep).length
 

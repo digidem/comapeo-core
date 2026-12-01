@@ -1,6 +1,6 @@
 {
   "name": "@comapeo/core",
-  "version": "7.3.0",
+  "version": "8.0.0",
   "description": "Offline p2p mapping library",
   "main": "src/index.js",
   "types": "dist/index.d.ts",
@@ -20,6 +20,10 @@
     "./migration.js": {
       "types": "./dist/migration.d.ts",
       "default": "./src/migration.js"
+    },
+    "./invite-urls.js": {
+      "types": "./dist/invite/invite-urls.d.ts",
+      "default": "./src/invite/invite-urls.js"
     }
   },
   "type": "module",
@@ -128,7 +132,6 @@
     "@comapeo/core2.0.1": "npm:@comapeo/core@2.0.1",
     "@comapeo/core4.1.4": "npm:@comapeo/core@^4.1.4",
     "@comapeo/ipc": "^2.1.0",
-    "@digidem/types": "^2.4.1",
     "@mapeo/default-config": "^6.0.0",
     "@mapeo/mock-data": "^5.0.0",
     "@sinonjs/fake-timers": "^10.0.2",
@@ -141,7 +144,8 @@
     "@types/json-schema": "^7.0.11",
     "@types/json-stable-stringify": "^1.0.36",
     "@types/nanobench": "^3.0.0",
-    "@types/node": "^18.19.54",
+    "@types/node": "^24.19.2",
+    "@types/range-parser": "^1.2.7",
     "@types/sinonjs__fake-timers": "^8.1.2",
     "@types/streamx": "^2.9.5",
     "@types/sub-encoder": "^2.1.0",
@@ -178,24 +182,26 @@
     "yazl": "^2.5.1"
   },
   "dependencies": {
+    "@comapeo/crypto": "2.0.0",
     "@comapeo/fallback-smp": "^1.0.0",
     "@comapeo/schema": "2.3.0",
+    "@digidem/types": "^2.4.1",
     "@fastify/error": "^3.4.1",
     "@fastify/type-provider-typebox": "^4.1.0",
     "@hyperswarm/secret-stream": "^6.6.3",
-    "@mapeo/crypto": "1.0.0-alpha.10",
     "@mapeo/sqlite-indexer": "^1.0.2",
     "@sinclair/typebox": "^0.33.17",
     "@sindresorhus/merge-streams": "^4.0.0",
     "b4a": "^1.8.0",
     "bcp-47": "^2.1.0",
     "bcp-47-normalize": "^2.3.0",
-    "better-sqlite3": "^11.10.0",
+    "better-sqlite3": "^13.2.0",
     "big-sparse-array": "^1.0.3",
-    "bogon": "^1.1.0",
+    "bogon": "^1.2.0",
     "comapeocat": "^1.1.0",
     "compact-encoding": "^2.12.0",
     "corestore": "7.9.2",
+    "crockford-base32": "^2.1.0",
     "custom-error-creator": "^1.1.1",
     "debug": "^4.3.4",
     "dot-prop": "^9.0.0",
@@ -209,6 +215,7 @@
     "hypercore-crypto": "3.7.0",
     "hypercore-storage": "2.9.0",
     "hyperdrive": "13.3.2",
+    "hyperswarm": "^4.17.2",
     "iso-3166": "^4.3.0",
     "json-stable-stringify": "^1.1.1",
     "magic-bytes.js": "^1.10.0",
@@ -222,6 +229,7 @@
     "protobufjs": "^7.2.3",
     "protomux": "^3.4.1",
     "quickbit-universal": "^2.2.0",
+    "range-parser": "^1.3.0",
     "ready-resource": "^1.2.0",
     "sodium-universal": "^5.0.1",
     "start-stop-state-machine": "^1.2.0",
@@ -242,6 +250,7 @@
     "zip-stream-promise": "^1.0.2"
   },
   "overrides": {
-    "better-sqlite3": "$better-sqlite3"
+    "better-sqlite3": "$better-sqlite3",
+    "sodium-native": "^5.2.2"
   }
 }

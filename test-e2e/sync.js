@@ -18,6 +18,7 @@ import {
   waitForPeers,
   waitForSync,
 } from './utils.js'
+import { connectProjectsControllably } from './controllable-wire.js'
 import { kCoreManager } from '../src/mapeo-project.js'
 import { getKeys } from '../test/helpers/core-manager.js'
 import { NAMESPACES, PRESYNC_NAMESPACES } from '../src/constants.js'
@@ -27,6 +28,7 @@ import { valueOf } from '../src/utils.js'
 import pTimeout from 'p-timeout'
 import { BLOCKED_ROLE_ID, COORDINATOR_ROLE_ID } from '../src/roles.js'
 import { kSyncState } from '../src/sync/sync-api.js'
+import { PeerDisconnectedError } from '../src/errors.js'
 import { createHash } from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
 /** @import { State } from '../src/sync/sync-api.js' */
@@ -508,13 +510,23 @@ test('sync only happens if both sides are enabled', async (t) => {
   invitorProject.$sync.start()
 
   await assert.rejects(
-    () => waitForSync(projects, 'full'),
+    () => waitForSync(projects, 'full', { timeout: 2_000 }),
     'wait for sync times out'
   )
 
   await assert.rejects(
     () => inviteeProject.observation.getByDocId(obs3.docId),
     'one side stopping sync should prevent data from syncing'
+  )
+
+  inviteeProject.$sync.start()
+
+  // Use the same timeout as above, to check that it would have synced given the timeout
+  await waitForSync(projects, 'full', { timeout: 2_000 })
+
+  assert(
+    await inviteeProject.observation.getByDocId(obs3.docId),
+    'syncs once both sides are enabled'
   )
 })
 
@@ -896,8 +908,17 @@ test('shares cores', async function (t) {
 
 test('no sync capabilities === no namespaces sync apart from auth', async (t) => {
   const COUNT = 3
-  const managers = await createManagers(COUNT, t)
-  const [invitor, invitee, blocked] = managers
+  const [invitor, invitee] = await createManagers(2, t)
+  // A blocked device never completes initial sync, so joining waits for the
+  // full initial-sync timeout.
+  const blocked = createManager('device2-device_type_unspecified', t, {
+    __testOnlyInitialSyncTimeoutMs: 5_000,
+  })
+  await blocked.setDeviceInfo({
+    name: 'device2-device_type_unspecified',
+    deviceType: 'device_type_unspecified',
+  })
+  const managers = [invitor, invitee, blocked]
   const disconnect1 = connectPeers(managers)
 
   t.after(() => disconnect1())
@@ -947,6 +968,20 @@ test('no sync capabilities === no namespaces sync apart from auth', async (t) =>
   }
 
   await waitForSync([inviteeProject, invitorProject], 'full')
+
+  // waitForSync doesn't cover the blocked device, so give it time to learn every
+  // core. On timeout, fall through to the assertions below.
+  const blockedProject = projects[2]
+  const deadline = Date.now() + 10_000
+  while (
+    Date.now() < deadline &&
+    !NAMESPACES.every(
+      (ns) =>
+        blockedProject.$sync[kSyncState].getState()[ns].coreCount === COUNT
+    )
+  ) {
+    await delay(50)
+  }
 
   // Reaching into internals here, but only to validate the result of the test, so not fully e2e
   const [invitorState, inviteeState, blockedState] = projects.map((p) =>
@@ -1443,6 +1478,140 @@ test(
     await disconnectB()
   }
 )
+
+test(
+  'waitForSync rejects when the only peer disconnects before sync completes',
+  { timeout: 100_000 },
+  async (t) => {
+    const managers = await createManagers(2, t)
+    const [invitor, invitee] = managers
+    const disconnect = connectPeers(managers)
+    t.after(disconnect)
+    const projectId = await invitor.createProject({ name: 'Mapeo' })
+    await invite({ invitor, invitees: [invitee], projectId })
+
+    const projects = await Promise.all(
+      managers.map((m) => m.getProject(projectId))
+    )
+    const [invitorProject, inviteeProject] = projects
+
+    const obs = await invitorProject.observation.create(
+      valueOf(generate('observation')[0])
+    )
+    await waitForSync(projects, 'initial')
+
+    // Only the invitee enables data sync, so the observation can never arrive
+    inviteeProject.$sync.start()
+
+    // Need to wait for pre-have of invitor observation to be received
+    await pEvent(
+      inviteeProject.$sync[kSyncState],
+      'state',
+      (state) => state.data.localState.want === 1
+    )
+
+    await Promise.all([
+      assert.rejects(
+        inviteeProject.$sync.waitForSync('full'),
+        { code: PeerDisconnectedError.code },
+        'waitForSync rejects rather than reporting synced with no peers'
+      ),
+      disconnect(),
+    ])
+
+    await assert.rejects(
+      () => inviteeProject.observation.getByDocId(obs.docId),
+      'observation did not sync'
+    )
+  }
+)
+
+test(
+  'sync continues when a peer reconnects while its old connection is still open',
+  { timeout: 60_000 },
+  async (t) => {
+    const [ma, mb] = await createManagers(2, t)
+    const disconnectInvite = connectPeers([ma, mb])
+    const projectId = await ma.createProject({ name: 'reconnect' })
+    await invite({ invitor: ma, invitees: [mb], projectId })
+    await disconnectInvite()
+
+    const projectA = await ma.getProject(projectId)
+    const projectB = await mb.getProject(projectId)
+    const projects = [projectA, projectB]
+
+    const link1 = connectProjectsControllably(projectA, projectB)
+    t.after(() => link1.destroy())
+    projectA.$sync.start()
+    projectB.$sync.start()
+    await waitForSync(projects, 'full')
+
+    // Same device connects again while its first connection is still open
+    const peerAdded = projects.map((p) =>
+      pEvent(p[kCoreManager].creatorCore, 'peer-add')
+    )
+    const link2 = connectProjectsControllably(projectA, projectB)
+    t.after(() => link2.destroy())
+    await Promise.all(peerAdded)
+    await waitForSync(projects, 'full')
+
+    await link1.destroy()
+
+    for (const [project, other] of [
+      [projectA, projectB],
+      [projectB, projectA],
+    ]) {
+      const label = [project, other]
+        .map((p) => p.deviceId.slice(0, 7))
+        .join(' -> ')
+      const remote = await waitForRemoteDeviceSync(project, other.deviceId)
+      assert.equal(
+        remote?.initial.isSyncEnabled,
+        true,
+        `${label}: initial sync still enabled`
+      )
+      assert.equal(
+        remote?.data.isSyncEnabled,
+        true,
+        `${label}: data sync still enabled`
+      )
+    }
+
+    const observation = await projectA.observation.create(
+      valueOf(generate('observation')[0])
+    )
+    await waitForSync(projects, 'full', { timeout: 5000 })
+    const synced = await projectB.observation.getByDocId(observation.docId)
+    assert.equal(synced.docId, observation.docId, 'observation reached B')
+  }
+)
+
+/**
+ * Wait for `project` to report both namespace groups syncing with `deviceId`,
+ * returning the last observed remote state (possibly undefined) on timeout.
+ *
+ * @param {MapeoProject} project
+ * @param {string} deviceId
+ * @param {{ timeoutMs?: number }} [opts]
+ * @returns {Promise<State['remoteDeviceSyncState'][string] | undefined>}
+ */
+async function waitForRemoteDeviceSync(
+  project,
+  deviceId,
+  { timeoutMs = 5000 } = {}
+) {
+  const deadline = Date.now() + timeoutMs
+  /** @type {State['remoteDeviceSyncState'][string] | undefined} */
+  let remote
+  do {
+    remote = project.$sync.getState().remoteDeviceSyncState[deviceId]
+    if (remote?.initial.isSyncEnabled && remote.data.isSyncEnabled) {
+      return remote
+    }
+    await delay(100)
+  } while (Date.now() < deadline)
+  return remote
+}
 
 /**
  * @param {MapeoProject[]} projects

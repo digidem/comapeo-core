@@ -21,6 +21,7 @@ import {
   InvalidProjectSecretKeyError,
   UnexpectedError,
 } from '../errors.js'
+import { peerIdFromNoise } from '../lib/noise-secret-stream-helpers.js'
 
 /** @import Hypercore from 'hypercore' */
 /** @import { BlobFilter, GenericBlobFilter, HypercorePeer, Namespace } from '../types.js' */
@@ -67,7 +68,7 @@ export class CoreManager extends ReadyResource {
   /**
    * @param {Object} options
    * @param {import('drizzle-orm/better-sqlite3').BetterSQLite3Database} options.db Drizzle better-sqlite3 database instance
-   * @param {import('@mapeo/crypto').KeyManager} options.keyManager mapeo/crypto KeyManager instance
+   * @param {import('@comapeo/crypto').KeyManager} options.keyManager mapeo/crypto KeyManager instance
    * @param {Buffer} options.projectKey 32-byte public key of the project creator core
    * @param {Buffer} [options.projectSecretKey] 32-byte secret key of the project creator core
    * @param {Partial<Record<Namespace, Buffer>>} [options.encryptionKeys] Encryption keys for each namespace
@@ -410,7 +411,7 @@ export class CoreManager extends ReadyResource {
     const { start, discoveryKey, bitfield, namespace } = msg
     if (namespace === 'UNRECOGNIZED') return
     /** @type {string} */
-    const peerId = peer.remotePublicKey.toString('hex')
+    const peerId = peerIdFromNoise(peer.protomux.stream)
     const coreDiscoveryId = discoveryKey.toString('hex')
     this.emit('peer-have', namespace, {
       coreDiscoveryId,
@@ -425,7 +426,7 @@ export class CoreManager extends ReadyResource {
    * @param {HypercorePeer} peer
    */
   #handleDownloadIntentMessage(blobFilter, peer) {
-    const peerId = peer.remotePublicKey.toString('hex')
+    const peerId = peerIdFromNoise(peer.protomux.stream)
     this.emit('peer-download-intent', blobFilter, peerId)
   }
 

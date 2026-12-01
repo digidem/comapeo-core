@@ -25,8 +25,13 @@
         "./node_modules/@digidem/types/vendor/@hyperswarm/secret-stream/index.d.ts"
       ],
       "protomux": ["./types/protomux/protomux.d.ts"],
-      "streamx": ["./node_modules/@types/streamx/index.d.ts"],
       "ready-resource": ["./types/ready-resource.d.ts"],
+      "sodium-universal": [
+        "./node_modules/@mapeo/crypto/types/sodium-universal.d.ts"
+      ],
+      // streamx >=2.28 bundles declarations incompatible with the @types/streamx
+      // ones that @digidem/types' vendored typings are written against.
+      "streamx": ["./node_modules/@types/streamx/index.d.ts"],
       "*": ["./types", "./node_modules/@digidem/types/vendor/*/index.d.ts"]
     }
   },

@@ -1,9 +1,9 @@
-import { keyToId } from '../utils.js'
 import RemoteBitfield, {
   BITS_PER_PAGE,
 } from '../core-manager/remote-bitfield.js'
 import { Logger } from '../logger.js'
 import { InvalidBitfieldIndexError } from '../errors.js'
+import { peerIdFromNoise } from '../lib/noise-secret-stream-helpers.js'
 /** @import { HypercorePeer, HypercoreRemoteBitfield, Namespace } from '../types.js' */
 
 /**
@@ -273,7 +273,7 @@ export class CoreSyncState {
    * @param {HypercorePeer} peer
    */
   #onPeerAdd = (peer) => {
-    const peerId = keyToId(peer.remotePublicKey)
+    const peerId = peerIdFromNoise(peer.protomux.stream)
 
     // Update state to ensure this peer is in the state correctly
     const peerState = this.#getOrCreatePeerState(peerId)
@@ -316,10 +316,18 @@ export class CoreSyncState {
    * @param {HypercorePeer} peer
    */
   #onPeerRemove = (peer) => {
-    const peerId = keyToId(peer.remotePublicKey)
+    const peerId = peerIdFromNoise(peer.protomux.stream)
     const peerState = this.#remoteStates.get(peerId)
     if (!peerState) return
-    peerState.status = 'stopped'
+    // The same device may still be connected over another stream
+    const survivor = this.#core?.peers.find(
+      (other) => peerIdFromNoise(other.protomux.stream) === peerId
+    )
+    if (survivor) {
+      peerState.setHavesBitfield(survivor.remoteBitfield)
+    } else {
+      peerState.status = 'stopped'
+    }
     this.#update()
   }
 }

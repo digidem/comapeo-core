@@ -16,8 +16,10 @@ import {
 } from '../../src/blob-store/index.js'
 import { concat } from '../helpers/blob-store.js'
 import { discoveryKey } from 'hypercore-crypto'
+import Hyperdrive from 'hyperdrive'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Logger } from '../../src/logger.js'
+import { waitFor } from '../helpers/wait-for.js'
 
 // Test with buffers that are 3 times the default blockSize for hyperblobs
 const TEST_BUF_SIZE = 3 * 64 * 1024
@@ -320,7 +322,8 @@ test('download all blobs', async function (t) {
   // STEP 4: Write a blob to CM2
   const driveId2 = await bs2.put(blob2Id, blob2)
   // STEP 5: Wait for blobs to be downloaded
-  await delay(200)
+  await waitForBlob(bs3, { ...blob1Id, driveId: driveId1 })
+  await waitForBlob(bs3, { ...blob2Id, driveId: driveId2 })
   // STEP 6: destroy all the replication streams
   await Promise.all([destroy1(), destroy2()])
 
@@ -335,6 +338,66 @@ test('download all blobs', async function (t) {
     blob2,
     'blob2 was downloaded'
   )
+})
+
+test('an error processing one entry does not stop later downloads', async (t) => {
+  const projectKey = randomBytes(32)
+  const { blobStore: bs1, coreManager: cm1 } = testenv(t, { projectKey })
+  const { blobStore: bs2, coreManager: cm2 } = testenv(t, { projectKey })
+  /** @type {Error[]} */
+  const errors = []
+  bs2.on('error', (e) => errors.push(e))
+
+  const [blob1, blob2, blob3] = [1, 2, 3].map(() => randomBytes(TEST_BUF_SIZE))
+  const [blob1Id, blob2Id, blob3Id] = [1, 2, 3].map((n) => ({
+    type: /** @type {const} */ ('photo'),
+    variant: /** @type {const} */ ('original'),
+    name: `blob${n}`,
+  }))
+
+  const driveId = await bs1.put(blob1Id, blob1)
+  const { destroy } = await replicate(cm1, cm2)
+  t.after(destroy)
+  assert.deepEqual(
+    await waitForBlob(bs2, { ...blob1Id, driveId }),
+    blob1,
+    'blob1 was downloaded'
+  )
+
+  // Make getBlobs() reject once on bs2's copy of bs1's drive, which is the
+  // next thing the downloader does for a new entry on that drive.
+  const origGetBlobs = Hyperdrive.prototype.getBlobs
+  t.after(() => {
+    Hyperdrive.prototype.getBlobs = origGetBlobs
+  })
+  const blobIndexKey = cm1.getWriterCore('blobIndex').key
+  /** @type {Promise<void>} */
+  const getBlobsRejected = new Promise((resolve) => {
+    /** @this {Hyperdrive} */
+    Hyperdrive.prototype.getBlobs = async function () {
+      if (this.db.core.writable || !this.db.core.key?.equals(blobIndexKey)) {
+        return origGetBlobs.call(this)
+      }
+      Hyperdrive.prototype.getBlobs = origGetBlobs
+      resolve()
+      throw new Error('Simulated getBlobs() failure')
+    }
+  })
+  await bs1.put(blob2Id, blob2)
+  await Promise.race([
+    getBlobsRejected,
+    delay(2000).then(() => {
+      throw new Error('getBlobs() stub was not called')
+    }),
+  ])
+
+  await bs1.put(blob3Id, blob3)
+  assert.deepEqual(
+    await waitForBlob(bs2, { ...blob3Id, driveId }),
+    blob3,
+    'blob3 was downloaded after the error'
+  )
+  assert.deepEqual(errors, [], 'no error was emitted')
 })
 
 test('filtered download, filter changed', async function (t) {
@@ -370,7 +433,9 @@ test('filtered download, filter changed', async function (t) {
 
   const { destroy } = await replicate(cm1, cm2)
 
-  // Wait for blobs to be downloaded
+  await waitForBlob(bs2, { ...blob2Id, driveId })
+  await waitForBlob(bs2, { ...blob3Id, driveId })
+  // No event signals that a blob was skipped, so allow time for a wrong download
   await delay(200)
 
   assert.deepEqual(
@@ -391,11 +456,8 @@ test('filtered download, filter changed', async function (t) {
   // Change the filter to download all
   await bs2.setIsArchiveDevice(true)
 
-  // Wait for blobs to be downloaded
-  await delay(200)
-
   assert.deepEqual(
-    await bs2.get({ ...blob1Id, driveId }),
+    await waitForBlob(bs2, { ...blob1Id, driveId }),
     blob1,
     'original was downloaded'
   )
@@ -589,19 +651,39 @@ test('blobStore.createEntriesReadStream({ live: true })', async (t) => {
   const entriesStream = bs3.createEntriesReadStream({ live: true })
   entriesStream.on('data', (entry) => entries.push(entry))
   // STEP 4: Wait for replication
-  await delay(200)
+  await waitFor(() => entries.length >= 1, { message: 'first entry' })
   assert.equal(entries.length, 1, 'entry from replicated blobStore')
   // STEP 5: Replicate CM2 with CM3
   const { destroy: destroy2 } = await replicate(cm2, cm3)
   // STEP 6: Write a blob to CM2
   await bs2.put(blob2Id, blob2)
   // STEP 7: Wait for replication
-  await delay(200)
+  await waitFor(() => entries.length >= 2, { message: 'second entry' })
   // STEP 8: destroy all the replication streams
   await Promise.all([destroy1(), destroy2()])
 
   assert.equal(entries.length, 2, '2 entries from replicated blobStore')
 })
+
+/**
+ * Downloads happen in the background, so poll until the blob is available.
+ *
+ * @param {BlobStore} blobStore
+ * @param {import('../../src/types.js').BlobId} blobId
+ * @param {{ timeout?: number }} [opts]
+ * @returns {Promise<Uint8Array>}
+ */
+async function waitForBlob(blobStore, blobId, { timeout = 10_000 } = {}) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    try {
+      return await blobStore.get(blobId)
+    } catch {
+      await delay(50)
+    }
+  }
+  throw new Error(`Blob ${blobId.name} not downloaded within ${timeout}ms`)
+}
 
 /** @returns {import('../../src/types.js').BlobId} */
 function randomBlobId() {
