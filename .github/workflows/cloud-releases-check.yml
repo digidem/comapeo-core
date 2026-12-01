@@ -1,0 +1,55 @@
+# Opens an issue when a comapeo-cloud release is missing from the image list in
+# server-release-test.yml. It is an issue, not a pull request, because a pull
+# request opened with the default token would not start CI.
+
+name: Check comapeo-cloud releases
+
+on:
+  schedule:
+    - cron: '0 7 * * 1' # Mondays at 7am UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Explicit bash runs with -eo pipefail
+    shell: bash
+
+jobs:
+  check:
+    name: Check image list
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Open issues for missing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file=.github/workflows/server-release-test.yml
+          versions=$(gh api "repos/digidem/comapeo-cloud/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name | ltrimstr("v")')
+          for version in $versions; do
+            # No server older than 0.4.0 is deployed
+            if [ "$(printf '%s\n' 0.4.0 "$version" | sort -V | head -n1)" != 0.4.0 ]; then
+              continue
+            fi
+            image="ghcr.io/digidem/comapeo-cloud:$version"
+            if tr -s '[:space:]' '\n' <"$file" | grep -Fxq "$image"; then
+              continue
+            fi
+            title="test: add comapeo-cloud $version to the released-image server tests"
+            existing=$(gh issue list --state open --search "$title in:title" --json title \
+              | jq -r --arg t "$title" '.[] | select(.title == $t) | .title')
+            if [ -n "$existing" ]; then
+              echo "Issue already open for $version"
+              continue
+            fi
+            body="comapeo-cloud $version has been released and is not in the image list in \`$file\`. Add \`$image\` there so core's changes are tested against it."
+            gh issue create --title "$title" --body "$body"
+          done

@@ -34,7 +34,8 @@ Core's CI runs `server.js` against each released comapeo-cloud image
 (`.github/workflows/server-release-test.yml`), so that a core release is checked
 against the server versions that may be deployed. The list of images is in the
 workflow file; add each comapeo-cloud release to it. Pre-releases are not
-included.
+included. A weekly workflow (`.github/workflows/cloud-releases-check.yml`) opens
+an issue when a release is missing from the list.
 
 ## How to write tests
 
