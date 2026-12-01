@@ -11,9 +11,16 @@ import RemoteBitfield, {
   BITS_PER_PAGE,
 } from '../../src/core-manager/remote-bitfield.js'
 import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import pTimeout from 'p-timeout'
 import { EventEmitter } from 'node:events'
+import Protomux from 'protomux'
 import { createCore } from '../helpers/create-core.js'
+import { waitFor } from '../helpers/wait-for.js'
+import { unreplicate } from '../../src/lib/hypercore-helpers.js'
+/** @import { TestContext } from 'node:test' */
+/** @import Hypercore from 'hypercore' */
+/** @import { HypercorePeer } from '../../src/types.js' */
 
 test('want() and wantWord() agree at contiguousLength boundary', () => {
   // Peer has blocks 0..4 (contiguous), so contiguousLength = 5
@@ -463,6 +470,423 @@ test('CoreReplicationState', async (t) => {
   }
 })
 
+test('peer status follows what that peer has told us', async (t) => {
+  await t.test('writable core: starting until the peer syncs', async (t) => {
+    const local = await createCore(t)
+    await local.append(['a', 'b', 'c'])
+    const css = createCoreSyncState(local)
+    const remote = await createCore(t, local.key)
+    const releaseSync = withholdSync(remote)
+
+    const { peerId } = connect(t, local, remote)
+    await once(local, 'peer-add')
+    await settle()
+    assert.equal(css.getState().remoteStates[peerId].status, 'starting')
+
+    releaseSync()
+    await waitForStatus(css, peerId, 'started')
+  })
+
+  await t.test('not started by another peer upgrading the core', async (t) => {
+    const writer = await createCore(t)
+    await writer.append(['a', 'b', 'c'])
+    const local = await createCore(t, writer.key)
+    const css = createCoreSyncState(local)
+    const silent = await createCore(t, writer.key)
+    const releaseSync = withholdSync(silent)
+
+    const { peerId: silentId } = connect(t, local, silent)
+    await once(local, 'peer-add')
+    const { peerId: writerId } = connect(t, local, writer)
+    await waitFor(() => local.length === 3, WAIT)
+    await settle()
+
+    const { remoteStates } = css.getState()
+    assert.equal(remoteStates[writerId].status, 'started')
+    assert.equal(remoteStates[silentId].status, 'starting')
+
+    releaseSync()
+    await waitForStatus(css, silentId, 'started')
+  })
+
+  await t.test('not started when it is the fourth peer', async (t) => {
+    const writer = await createCore(t)
+    const local = await createCore(t, writer.key)
+    const css = createCoreSyncState(local)
+    for (let i = 0; i < 3; i++) {
+      const { peerId } = connect(t, local, await createCore(t, writer.key))
+      await waitForStatus(css, peerId, 'started')
+    }
+    const fourth = await createCore(t, writer.key)
+    const releaseSync = withholdSync(fourth)
+
+    const { peerId, localMux } = connect(t, local, fourth)
+    await waitFor(() => local.peers.length === 4, WAIT)
+    // Hypercore consults three peers, in an order it shuffles
+    const replicator = /** @type {any} */ (local.core).replicator
+    const fourthPeer = findPeer(local, localMux)
+    replicator.peers.sort(
+      (/** @type {unknown} */ a, /** @type {unknown} */ b) =>
+        Number(a === fourthPeer) - Number(b === fourthPeer)
+    )
+    replicator._checkUpgradeIfAvailable()
+    await settle()
+    assert.equal(css.getState().remoteStates[peerId].status, 'starting')
+
+    releaseSync()
+    await waitForStatus(css, peerId, 'started')
+  })
+
+  await t.test('not held back by another peer that is silent', async (t) => {
+    const writer = await createCore(t)
+    const local = await createCore(t, writer.key)
+    const css = createCoreSyncState(local)
+    const silent = await createCore(t, writer.key)
+    withholdSync(silent)
+
+    const { peerId: silentId } = connect(t, local, silent)
+    await once(local, 'peer-add')
+    const { peerId: writerId } = connect(t, local, writer)
+    await waitFor(
+      () => local.peers.some((peer) => peer.remoteSynced === true),
+      WAIT
+    )
+    await settle()
+
+    const { remoteStates } = css.getState()
+    assert.equal(remoteStates[writerId].status, 'started')
+    assert.equal(remoteStates[silentId].status, 'starting')
+  })
+
+  await t.test('not started after it has disconnected', async (t) => {
+    const writer = await createCore(t)
+    const local = await createCore(t, writer.key)
+    const css = createCoreSyncState(local)
+    const silent = await createCore(t, writer.key)
+    withholdSync(silent)
+
+    const { peerId, destroy } = connect(t, local, silent)
+    await once(local, 'peer-add')
+    await destroy()
+    await waitFor(() => local.peers.length === 0, WAIT)
+    const { peerId: writerId } = connect(t, local, writer)
+    await waitForStatus(css, writerId, 'started')
+    await settle()
+
+    assert.equal(css.getState().remoteStates[peerId].status, 'stopped')
+  })
+
+  await t.test(
+    'a longer peer has data to sync before the local core upgrades',
+    async (t) => {
+      const writer = await createCore(t)
+      await writer.append(['a', 'b', 'c'])
+      const local = await createCore(t, writer.key)
+      const css = createCoreSyncState(local)
+      const releaseSync = withholdSync(writer)
+
+      const { peerId } = connect(t, local, writer)
+      await once(local, 'peer-add')
+      releaseSync()
+      // Back in repair mode it never answers the upgrade request
+      withholdSync(writer)
+      await waitForStatus(css, peerId, 'started')
+
+      assert.equal(local.length, 0, 'local core has not upgraded')
+      const state = css.getState()
+      assert.equal(state.coreLength, 3)
+      assert.equal(state.localState.want, 3)
+      assert.deepEqual(state.remoteStates[peerId], {
+        have: 3,
+        want: 0,
+        wanted: 3,
+        status: 'started',
+      })
+    }
+  )
+
+  await t.test('haves received before the sync message are kept', async (t) => {
+    const writer = await createCore(t)
+    await writer.append(['a', 'b', 'c'])
+    const local = await createCore(t, writer.key)
+    const css = createCoreSyncState(local)
+    const releaseSync = withholdSync(writer)
+
+    const { peerId } = connect(t, local, writer)
+    await waitFor(() => local.peers[0]?.remoteContiguousLength === 3, WAIT)
+    assert.equal(css.getState().remoteStates[peerId].status, 'starting')
+
+    releaseSync()
+    await waitForStatus(css, peerId, 'started')
+    assert.equal(css.getState().remoteStates[peerId].have, 3)
+  })
+})
+
+test('two connections from one device', async (t) => {
+  /**
+   * The first connection has all 3 blocks and the second none, so `have` shows which backs the state
+   *
+   * @param {TestContext} t
+   * @param {{ secondSyncs: boolean }} opts
+   */
+  async function setup(t, { secondSyncs }) {
+    const local = await createCore(t)
+    await local.append(['a', 'b', 'c'])
+    const css = createCoreSyncState(local)
+    const keyPair = NoiseSecretStream.keyPair()
+
+    const first = await createCore(t, local.key)
+    const older = connect(t, local, first, { remoteKeyPair: keyPair })
+    const { peerId } = older
+    await first.download({ start: 0, end: 3 }).done()
+    await waitFor(() => peerState(css, peerId)?.have === 3, WAIT)
+
+    const second = await createCore(t, local.key)
+    const releaseSync = withholdSync(second)
+    const newer = connect(t, local, second, { remoteKeyPair: keyPair })
+    await waitFor(() => local.peers.length === 2, WAIT)
+    if (secondSyncs) {
+      releaseSync()
+      await waitFor(() => findPeer(local, newer.localMux)?.remoteSynced, WAIT)
+    }
+    await settle()
+    return { local, css, peerId, older, newer, releaseSync }
+  }
+
+  await t.test('a second connection does not restart the device', async (t) => {
+    const { css, peerId } = await setup(t, { secondSyncs: false })
+    assert.deepEqual(peerState(css, peerId), {
+      have: 3,
+      want: 0,
+      wanted: 0,
+      status: 'started',
+    })
+  })
+
+  await t.test('newer closes before it has synced', async (t) => {
+    const { local, css, peerId, newer } = await setup(t, {
+      secondSyncs: false,
+    })
+    await newer.destroy()
+    await waitFor(() => local.peers.length === 1, WAIT)
+    await settle()
+    assert.equal(peerState(css, peerId)?.status, 'started')
+    assert.equal(peerState(css, peerId)?.have, 3)
+  })
+
+  await t.test('older closes before the newer has synced', async (t) => {
+    const { local, css, peerId, older, releaseSync } = await setup(t, {
+      secondSyncs: false,
+    })
+    await older.destroy()
+    await waitFor(() => local.peers.length === 1, WAIT)
+    await settle()
+    assert.equal(peerState(css, peerId)?.status, 'starting')
+    assert.equal(peerState(css, peerId)?.have, 3, 'last known state is kept')
+
+    releaseSync()
+    await waitForStatus(css, peerId, 'started')
+    assert.equal(peerState(css, peerId)?.have, 0, 'state is from the newer')
+  })
+
+  await t.test('older closes after the newer has synced', async (t) => {
+    const { local, css, peerId, older } = await setup(t, { secondSyncs: true })
+    assert.equal(peerState(css, peerId)?.have, 0, 'state is from the newer')
+    await older.destroy()
+    await waitFor(() => local.peers.length === 1, WAIT)
+    await settle()
+    assert.equal(peerState(css, peerId)?.status, 'started')
+    assert.equal(peerState(css, peerId)?.have, 0)
+  })
+
+  await t.test('newer closes after it has synced', async (t) => {
+    const { local, css, peerId, newer } = await setup(t, { secondSyncs: true })
+    await newer.destroy()
+    await waitFor(() => local.peers.length === 1, WAIT)
+    await settle()
+    assert.equal(peerState(css, peerId)?.status, 'started')
+    assert.equal(peerState(css, peerId)?.have, 3, 'state is from the older')
+  })
+
+  await t.test('a closed connection no longer changes state', async (t) => {
+    const { local, css, peerId, older } = await setup(t, { secondSyncs: true })
+    const olderPeer = findPeer(local, older.localMux)
+    assert(olderPeer)
+    await older.destroy()
+    await waitFor(() => local.peers.length === 1, WAIT)
+    olderPeer.onrange({ drop: false, start: 0, length: 3 })
+    olderPeer.onsync({
+      fork: 0,
+      length: 3,
+      remoteLength: 3,
+      canUpgrade: false,
+      uploading: true,
+      downloading: true,
+      hasManifest: true,
+      allowPush: false,
+    })
+    await settle()
+    assert.equal(peerState(css, peerId)?.have, 0)
+  })
+
+  await t.test('stopped once both have closed', async (t) => {
+    const { local, css, peerId, older, newer } = await setup(t, {
+      secondSyncs: false,
+    })
+    await older.destroy()
+    await newer.destroy()
+    await waitFor(() => local.peers.length === 0, WAIT)
+    await settle()
+    assert.equal(peerState(css, peerId)?.status, 'stopped')
+  })
+})
+
+test('channel closed and re-opened on a live connection', async (t) => {
+  /** @param {TestContext} t */
+  async function setup(t) {
+    const local = await createCore(t)
+    await local.append(['a', 'b', 'c'])
+    const css = createCoreSyncState(local)
+    const remote = await createCore(t, local.key)
+    const connection = connect(t, local, remote)
+    await waitForStatus(css, connection.peerId, 'started')
+    // Like LocalPeers, so that a core that is not attached can be re-attached
+    connection.localMux.pair({ protocol: 'hypercore/alpha' }, async () => {})
+    connection.remoteMux.pair({ protocol: 'hypercore/alpha' }, async () => {})
+    return { local, remote, css, ...connection }
+  }
+
+  await t.test('closed and re-opened locally', async (t) => {
+    const { local, css, peerId, localMux } = await setup(t)
+    unreplicate(local, localMux)
+    assert.equal(peerState(css, peerId)?.status, 'stopped')
+    local.replicate(localMux)
+    await waitForStatus(css, peerId, 'started')
+  })
+
+  await t.test('closed and re-opened by the peer', async (t) => {
+    const { local, remote, css, peerId, remoteMux } = await setup(t)
+    const peerRemoved = once(local, 'peer-remove')
+    unreplicate(remote, remoteMux)
+    remote.replicate(remoteMux)
+    await peerRemoved
+    assert.notEqual(peerState(css, peerId)?.status, 'started')
+    await waitForStatus(css, peerId, 'started')
+  })
+
+  await t.test('closed and re-opened by both sides at once', async (t) => {
+    const { local, remote, css, peerId, localMux, remoteMux } = await setup(t)
+    unreplicate(local, localMux)
+    unreplicate(remote, remoteMux)
+    local.replicate(localMux)
+    remote.replicate(remoteMux)
+    await waitFor(() => local.peers.length === 1, WAIT)
+    await waitForStatus(css, peerId, 'started')
+  })
+
+  await t.test(
+    'closed by both sides, re-opened one after the other',
+    async (t) => {
+      const { local, remote, css, peerId, localMux, remoteMux } = await setup(t)
+      unreplicate(local, localMux)
+      unreplicate(remote, remoteMux)
+      remote.replicate(remoteMux)
+      await settle()
+      local.replicate(localMux)
+      await waitForStatus(css, peerId, 'started')
+    }
+  )
+})
+
+test('a connected peer that never syncs', async (t) => {
+  await t.test('is treated as started after a timeout', async (t) => {
+    const local = await createCore(t)
+    await local.append(['a', 'b', 'c'])
+    const css = createCoreSyncState(local, { peerSyncTimeoutMs: 50 })
+    const remote = await createCore(t, local.key)
+    const releaseSync = withholdSync(remote)
+
+    const { peerId } = connect(t, local, remote)
+    await once(local, 'peer-add')
+    assert.equal(peerState(css, peerId)?.status, 'starting')
+    await waitForStatus(css, peerId, 'started')
+    assert.equal(local.peers.length, 1, 'still connected')
+    releaseSync()
+  })
+
+  await t.test('its blocks still count after the timeout', async (t) => {
+    const remote = await createCore(t)
+    await remote.append(['a', 'b', 'c'])
+    const local = await createCore(t, remote.key)
+    const css = createCoreSyncState(local, { peerSyncTimeoutMs: 50 })
+    withholdSync(remote)
+
+    const { peerId } = connect(t, local, remote)
+    await waitForStatus(css, peerId, 'started')
+    assert.equal(peerState(css, peerId)?.wanted, 3)
+  })
+
+  await t.test(
+    'channel opened against one the peer already closed',
+    async (t) => {
+      const remote = await createCore(t)
+      const local = await createCore(t, remote.key)
+      const css = createCoreSyncState(local, { peerSyncTimeoutMs: 50 })
+      const { peerId, localMux, remoteMux } = connect(t, local, remote, {
+        replicate: false,
+      })
+      // Like LocalPeers: the core is attached a microtask after the remote open
+      localMux.pair({ protocol: 'hypercore/alpha' }, async () => {
+        local.replicate(localMux)
+      })
+      await remoteMux.stream.opened
+
+      // The open and the close arrive in one batch
+      remoteMux.cork()
+      remote.replicate(remoteMux)
+      await settle()
+      unreplicate(remote, remoteMux)
+      remoteMux.uncork()
+
+      await once(local, 'peer-add')
+      assert.equal(remote.peers.length, 0)
+      assert.equal(peerState(css, peerId)?.status, 'starting')
+      await waitForStatus(css, peerId, 'started')
+    }
+  )
+})
+
+test('core closing while a peer is attached', async (t) => {
+  /** @type {unknown[]} */
+  const unhandled = []
+  /** @param {unknown} reason */
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => process.off('unhandledRejection', onUnhandled))
+
+  const writer = await createCore(t)
+  const local = await createCore(t, writer.key)
+  let updates = 0
+  const css = createCoreSyncState(local, {
+    peerSyncTimeoutMs: 500,
+    onUpdate: () => updates++,
+  })
+  withholdSync(writer)
+  const { peerId } = connect(t, local, writer)
+  await once(local, 'peer-add')
+  await settle()
+  assert.equal(peerState(css, peerId)?.status, 'starting')
+
+  await local.close()
+  await settle()
+  const updatesAfterClose = updates
+  await delay(600)
+
+  assert.deepEqual(unhandled, [])
+  assert.equal(updates, updatesAfterClose, 'the sync timeout was cleared')
+  assert.equal(peerState(css, peerId)?.status, 'starting')
+})
+
 test('bitCount32', () => {
   const testCases = new Set([0, 2 ** 32 - 1])
   for (let i = 0; i < 32; i++) {
@@ -620,6 +1044,115 @@ async function updateWithTimeout(updateEmitter, milliseconds) {
     milliseconds,
     message: false,
   })
+}
+
+const WAIT = { interval: 5 }
+
+/** Let anything already queued run, without waiting on a clock */
+async function settle() {
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate)
+}
+
+/**
+ * @param {Parameters<CoreSyncState['attachCore']>[0]} core
+ * @param {Partial<ConstructorParameters<typeof CoreSyncState>[0]>} [opts]
+ */
+function createCoreSyncState(core, opts) {
+  const css = new CoreSyncState({
+    onUpdate: () => {},
+    peerSyncControllers: new Map(),
+    namespace: 'auth',
+    deviceId: '',
+    hasDownloadFilter: () => false,
+    ...opts,
+  })
+  css.attachCore(core)
+  return css
+}
+
+/**
+ * @param {CoreSyncState} css
+ * @param {string} peerId
+ */
+function peerState(css, peerId) {
+  return css.getState().remoteStates[peerId]
+}
+
+/**
+ * @param {CoreSyncState} css
+ * @param {string} peerId
+ * @param {import('../../src/sync/core-sync-state.js').PeerNamespaceState['status']} status
+ */
+function waitForStatus(css, peerId, status) {
+  return waitFor(() => peerState(css, peerId)?.status === status, {
+    ...WAIT,
+    message: `peer to be ${status}`,
+  })
+}
+
+/**
+ * @param {Hypercore} core
+ * @param {Protomux} protomux
+ * @returns {HypercorePeer | undefined}
+ */
+function findPeer(core, protomux) {
+  return core.peers.find((peer) => peer.protomux === protomux)
+}
+
+/**
+ * Repair mode makes `core` open channels without sending sync messages
+ *
+ * @param {Hypercore} core
+ * @returns {() => void} Send the withheld sync messages
+ */
+function withholdSync(core) {
+  const internalCore = /** @type {any} */ (core.core)
+  internalCore._repairMode = true
+  return () => {
+    internalCore._repairMode = false
+    for (const peer of core.peers) peer.sendSync()
+  }
+}
+
+/**
+ * @param {TestContext} t
+ * @param {Hypercore} local
+ * @param {Hypercore} remote
+ * @param {{ remoteKeyPair?: KeyPair, replicate?: boolean }} [opts]
+ */
+function connect(
+  t,
+  local,
+  remote,
+  { remoteKeyPair = NoiseSecretStream.keyPair(), replicate = true } = {}
+) {
+  const n1 = new NoiseSecretStream(true)
+  const n2 = new NoiseSecretStream(false, undefined, { keyPair: remoteKeyPair })
+  const n1RawStream = /** @type {import('streamx').Duplex} */ (n1.rawStream)
+  const n2RawStream = /** @type {import('streamx').Duplex} */ (n2.rawStream)
+  n1RawStream.pipe(n2RawStream).pipe(n1RawStream)
+  const localMux = Protomux.from(n1)
+  const remoteMux = Protomux.from(n2)
+  if (replicate) {
+    local.replicate(localMux)
+    remote.replicate(remoteMux)
+  }
+  let destroyed = false
+  async function destroy() {
+    if (destroyed) return
+    destroyed = true
+    const closed = Promise.all([once(n1, 'close'), once(n2, 'close')])
+    n1.destroy()
+    n2.destroy()
+    await closed
+  }
+  t.after(destroy)
+  return {
+    peerId: remoteKeyPair.publicKey.toString('hex'),
+    localMux,
+    remoteMux,
+    destroy,
+  }
 }
 
 /**

@@ -40,6 +40,8 @@ import { peerIdFromNoise } from '../lib/noise-secret-stream-helpers.js'
  * @property {{ [peerId in PeerId]: PeerNamespaceState }} remoteStates map of state of all known peers
  */
 
+const PEER_SYNC_TIMEOUT_MS = 5_000
+
 // This is a 32-bit number with all bits set
 const WANT_FULL = 2 ** 32 - 1
 
@@ -70,6 +72,11 @@ export class CoreSyncState {
   #core
   /** @type {InternalState['remoteStates']} */
   #remoteStates = new Map()
+  /** @type {Map<PeerId, HypercorePeer>} Synced connection backing each device's state */
+  #sources = new Map()
+  /** @type {Map<HypercorePeer, NodeJS.Timeout>} Connections not yet heard from */
+  #syncTimeouts = new Map()
+  #peerSyncTimeoutMs
   /** @type {InternalState['localState']} */
   #localState
   #preHavesLength = 0
@@ -87,6 +94,7 @@ export class CoreSyncState {
    * @param {Namespace} opts.namespace
    * @param {string} opts.deviceId
    * @param {(peerId: string) => boolean} opts.hasDownloadFilter
+   * @param {number} [opts.peerSyncTimeoutMs] How long to wait for a connected peer's first sync message before treating it as started
    * @param {Logger} [opts.logger]
    */
   constructor({
@@ -95,6 +103,7 @@ export class CoreSyncState {
     namespace,
     deviceId,
     hasDownloadFilter,
+    peerSyncTimeoutMs = PEER_SYNC_TIMEOUT_MS,
     logger,
   }) {
     // The logger parameter is already namespaced by NamespaceSyncState
@@ -103,6 +112,7 @@ export class CoreSyncState {
     this.#namespace = namespace
     this.#deviceId = deviceId
     this.#hasDownloadFilter = hasDownloadFilter
+    this.#peerSyncTimeoutMs = peerSyncTimeoutMs
     this.#localState = new PeerState({
       wantsEverything: !hasDownloadFilter(deviceId),
     })
@@ -120,9 +130,12 @@ export class CoreSyncState {
     if (this.#core) {
       this.#localState.contiguousLength = this.#core.contiguousLength
     }
-    const localCoreLength = this.#core?.length || 0
+    let length = Math.max(this.#core?.length || 0, this.#preHavesLength)
+    for (const peerState of this.#remoteStates.values()) {
+      length = Math.max(length, peerState.length)
+    }
     return deriveState({
-      length: Math.max(localCoreLength, this.#preHavesLength),
+      length,
       localState: this.#localState,
       remoteStates: this.#remoteStates,
       peerSyncControllers: this.#peerSyncControllers,
@@ -159,7 +172,11 @@ export class CoreSyncState {
 
     this.#core.on('peer-remove', this.#onPeerRemove)
 
-    // TODO: Maybe we need to also wait on core.update() and then emit state?
+    // A closing session can stop getting peer-remove events
+    this.#core.once('close', () => {
+      for (const timeout of this.#syncTimeouts.values()) clearTimeout(timeout)
+      this.#syncTimeouts.clear()
+    })
 
     // These events happen when the local bitfield changes, so we want to emit
     // state because it will have changed
@@ -244,6 +261,8 @@ export class CoreSyncState {
    * @param {PeerId} peerId
    */
   disconnectPeer(peerId) {
+    this.#sources.delete(peerId)
+    for (const peer of this.#connections(peerId)) this.#stopWaitingForSync(peer)
     const wasRemoved = this.#remoteStates.delete(peerId)
     if (wasRemoved) {
       this.#update()
@@ -277,36 +296,43 @@ export class CoreSyncState {
 
     // Update state to ensure this peer is in the state correctly
     const peerState = this.#getOrCreatePeerState(peerId)
-    peerState.status = 'starting'
 
-    this.#core?.update({ wait: true }).then(() => {
-      peerState.status = 'started'
-      peerState.contiguousLength = peer.remoteContiguousLength
-      this.#update()
-    })
-
-    // A peer can have a pre-emptive "have" bitfield received via an extension
-    // message, but when the peer actually connects then we switch to the actual
-    // bitfield from the peer object
-    peerState.setHavesBitfield(peer.remoteBitfield)
-    peerState.contiguousLength = peer.remoteContiguousLength
-
-    this.#update()
-
-    // We want to emit state when a peer's bitfield changes, which can happen as
-    // a result of these two internal calls.
+    const originalOnSync = peer.onsync
     const originalOnBitfield = peer.onbitfield
     const originalOnRange = peer.onrange
+    peer.onsync = (...args) => {
+      const isFirstSync = !peer.remoteSynced
+      const result = originalOnSync.apply(peer, args)
+      this.#onPeerSync(peer, isFirstSync)
+      return result
+    }
     peer.onbitfield = (...args) => {
-      originalOnBitfield.apply(peer, args)
-      peerState.contiguousLength = peer.remoteContiguousLength
-      this.#update()
+      const result = originalOnBitfield.apply(peer, args)
+      this.#onPeerHaves(peer)
+      return result
     }
     peer.onrange = (...args) => {
-      originalOnRange.apply(peer, args)
-      peerState.contiguousLength = peer.remoteContiguousLength
-      this.#update()
+      const result = originalOnRange.apply(peer, args)
+      this.#onPeerHaves(peer)
+      return result
     }
+
+    if (peer.remoteSynced) {
+      this.#onPeerSync(peer, true)
+      return
+    }
+    const timeout = setTimeout(() => {
+      this.#syncTimeouts.delete(peer)
+      // Hypercore never re-sends a sync lost to a crossed channel close and re-open
+      if (!this.#sources.has(peerId)) {
+        this.#setSource(peerId, peerState, peer)
+        this.#update()
+      }
+    }, this.#peerSyncTimeoutMs)
+    timeout.unref()
+    this.#syncTimeouts.set(peer, timeout)
+    if (peerState.status === 'stopped') peerState.status = 'starting'
+    this.#update()
   }
 
   /**
@@ -317,18 +343,107 @@ export class CoreSyncState {
    */
   #onPeerRemove = (peer) => {
     const peerId = peerIdFromNoise(peer.protomux.stream)
+    this.#stopWaitingForSync(peer)
     const peerState = this.#remoteStates.get(peerId)
     if (!peerState) return
-    // The same device may still be connected over another stream
-    const survivor = this.#core?.peers.find(
-      (other) => peerIdFromNoise(other.protomux.stream) === peerId
+    if (this.#sources.get(peerId) === peer) {
+      const others = this.#connections(peerId)
+      const nextSource =
+        others.find((other) => other.remoteSynced) ||
+        others.find((other) => !this.#syncTimeouts.has(other))
+      if (nextSource) {
+        this.#setSource(peerId, peerState, nextSource)
+      } else {
+        this.#sources.delete(peerId)
+        peerState.length = 0
+      }
+    }
+    this.#updateStatus(peerId)
+  }
+
+  /**
+   * @param {PeerId} peerId
+   * @returns {HypercorePeer[]}
+   */
+  #connections(peerId) {
+    const peers = /** @type {HypercorePeer[]} */ (this.#core?.peers || [])
+    return peers.filter(
+      (peer) => peerIdFromNoise(peer.protomux.stream) === peerId
     )
-    if (survivor) {
-      peerState.setHavesBitfield(survivor.remoteBitfield)
+  }
+
+  /**
+   * @param {HypercorePeer} peer
+   */
+  #stopWaitingForSync(peer) {
+    clearTimeout(this.#syncTimeouts.get(peer))
+    this.#syncTimeouts.delete(peer)
+  }
+
+  /**
+   * @param {PeerId} peerId
+   */
+  #updateStatus(peerId) {
+    const peerState = this.#remoteStates.get(peerId)
+    if (!peerState) return
+    if (this.#sources.has(peerId)) {
+      peerState.status = 'started'
+    } else if (
+      this.#connections(peerId).some((peer) => this.#syncTimeouts.has(peer))
+    ) {
+      peerState.status = 'starting'
     } else {
       peerState.status = 'stopped'
     }
     this.#update()
+  }
+
+  /**
+   * @param {HypercorePeer} peer
+   * @param {boolean} isFirstSync
+   */
+  #onPeerSync(peer, isFirstSync) {
+    // Handling the sync message can close the channel (hypercore's closeIfIdle)
+    if (!this.#core?.peers.includes(peer)) return
+    this.#stopWaitingForSync(peer)
+    const peerId = peerIdFromNoise(peer.protomux.stream)
+    const peerState = this.#remoteStates.get(peerId)
+    if (!peerState) return
+    const source = this.#sources.get(peerId)
+    if (!isFirstSync && source !== peer) return
+    this.#setSource(peerId, peerState, peer)
+    this.#update()
+  }
+
+  /**
+   * @param {HypercorePeer} peer
+   */
+  #onPeerHaves(peer) {
+    const peerId = peerIdFromNoise(peer.protomux.stream)
+    if (this.#sources.get(peerId) !== peer) return
+    const peerState = this.#remoteStates.get(peerId)
+    if (!peerState) return
+    peerState.contiguousLength = peer.remoteContiguousLength
+    this.#update()
+  }
+
+  /**
+   * @param {PeerId} peerId
+   * @param {PeerState} peerState
+   * @param {HypercorePeer} peer
+   */
+  #setSource(peerId, peerState, peer) {
+    this.#sources.set(peerId, peer)
+    peerState.status = 'started'
+    peerState.setHavesBitfield(peer.remoteBitfield)
+    peerState.contiguousLength = peer.remoteContiguousLength
+    if (!peer.remoteSynced) {
+      peerState.length = peer.remoteContiguousLength
+    } else if (peer.remoteFork === this.#core?.fork) {
+      peerState.length = peer.remoteLength
+    } else {
+      peerState.length = 0
+    }
   }
 }
 
@@ -358,6 +473,8 @@ export class PeerState {
    * @type {number}
    */
   contiguousLength = 0
+  /** Length the peer last advertised, which can be ahead of the local core */
+  length = 0
   /** @type {PeerNamespaceState['status']} */
   status = 'stopped'
 
