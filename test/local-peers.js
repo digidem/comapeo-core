@@ -17,7 +17,8 @@ import {
 } from '../src/generated/rpc.js'
 import { pEvent } from 'p-event'
 import pTimeout from 'p-timeout'
-import { setImmediate, setTimeout as delay } from 'node:timers/promises'
+import FakeTimers from '@sinonjs/fake-timers'
+import { setImmediate } from 'node:timers/promises'
 import {
   RPCAckTimeoutError,
   RPCDisconnectBeforeSendingError,
@@ -509,15 +510,19 @@ test('Send rejects if the peer never acks', async (t) => {
 })
 
 test('Ack timeout starts after the message has drained', async (t) => {
-  const ackTimeoutMs = 50
-  const { r1, destroy } = await connectR1ToAckingPeer({ ackTimeoutMs })
+  const ackTimeoutMs = 30_000
+  const { r1, r2, destroy } = await connectR1ToAckingPeer({ ackTimeoutMs })
   t.after(() => destroy())
+  const clock = FakeTimers.install({ toFake: ['setTimeout', 'clearTimeout'] })
+  t.after(() => clock.uninstall())
 
   const peer = r1.peers[0]
   assert(peer.status === 'connected')
   const stream = peer.protomux.stream
   const restoreWrite = reportBackpressure(stream)
 
+  // The receiver fails to parse an invalid invite, so it never acks
+  const r2FailedToHandle = pEvent(r2, 'failed-to-handle-message')
   let settled = false
   const sendPromise = r1.sendInvite(peer.deviceId, {
     ...testInvite(),
@@ -527,23 +532,29 @@ test('Ack timeout starts after the message has drained', async (t) => {
     () => (settled = true),
     () => (settled = true)
   )
+  await r2FailedToHandle
 
-  await delay(ackTimeoutMs * 3)
-  assert.equal(settled, false, 'still waiting for drain')
+  await clock.tickAsync(ackTimeoutMs * 2)
+  assert.equal(settled, false, 'no timeout while waiting for drain')
 
   restoreWrite()
-  const drainedAt = performance.now()
   stream.emit('drain')
+  await clock.tickAsync(ackTimeoutMs - 1)
+  assert.equal(settled, false, 'timeout is measured from drain')
 
-  await assert.rejects(
-    pTimeout(sendPromise, { milliseconds: 1000 }),
-    RPCAckTimeoutError
-  )
-  // A few ms of slack because timers can fire slightly early
-  assert(
-    performance.now() - drainedAt >= ackTimeoutMs - 5,
-    'ack timeout is measured from drain'
-  )
+  await clock.tickAsync(1)
+  await assert.rejects(sendPromise, RPCAckTimeoutError)
+})
+
+test('Ack timer is cleared when the ack arrives', async (t) => {
+  const { r1, destroy } = await connectR1ToAckingPeer()
+  t.after(() => destroy())
+  const clock = FakeTimers.install({ toFake: ['setTimeout', 'clearTimeout'] })
+  t.after(() => clock.uninstall())
+
+  await r1.sendInvite(r1.peers[0].deviceId, testInvite())
+
+  assert.equal(clock.countTimers(), 0)
 })
 
 /**
