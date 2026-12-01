@@ -200,9 +200,6 @@ export class MapeoManager extends TypedEmitter {
    * @param {string | CoreStorage} opts.coreStorage Folder for hypercore storage or a function that returns a RandomAccessStorage instance
    * @param {import('fastify').FastifyInstance} opts.fastify Fastify server instance
    * @param {String} [opts.defaultConfigPath]
-   * @param {string} [opts.customMapPath] File path to a locally stored Styled Map Package (SMP).
-   * @param {string} [opts.fallbackMapPath] File path to a locally stored Styled Map Package (SMP)
-   * @param {string} [opts.defaultOnlineStyleUrl] URL for an online-hosted StyleJSON asset.
    * @param {boolean} [opts.defaultIsArchiveDevice] Whether the node is an archive device by default
    * @param {number} [opts.untrustedTimeout] How long to wait before disconnecting an untrusted peer
    * @param {number} [opts.__testOnlyInitialSyncTimeoutMs] Warning: Do not use! Overrides how long initial sync after joining or leaving a project may go without progress before giving up
