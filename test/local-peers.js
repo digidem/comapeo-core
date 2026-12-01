@@ -2,14 +2,17 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { keyToId, projectKeyToProjectInviteId } from '../src/utils.js'
 import { LocalPeers, kTestOnlySendRawInvite } from '../src/local-peers.js'
-import { on, once } from 'events'
+import { EventEmitter, on, once } from 'events'
 import { replicate } from './helpers/local-peers.js'
 import { randomBytes } from 'node:crypto'
 import NoiseSecretStream from '@hyperswarm/secret-stream'
 import { KeyManager } from '@comapeo/crypto'
 import Protomux from 'protomux'
+import cenc from 'compact-encoding'
 import {
+  DeviceInfo,
   DeviceInfo_RPCFeatures,
+  Invite,
   InviteResponse_Decision,
 } from '../src/generated/rpc.js'
 import { pEvent } from 'p-event'
@@ -346,6 +349,54 @@ test('Acks are sent to a peer whose device info has not arrived', async (t) => {
     ]),
     { milliseconds: 1000, message: 'Timed out waiting for acks from r2' }
   )
+})
+
+test('Peers from before acks existed ignore acks and are not waited on', async (t) => {
+  const r1 = new LocalPeers()
+  const n1 = new NoiseSecretStream(true)
+  const n2 = new NoiseSecretStream(false)
+  n1.rawStream.pipe(n2.rawStream).pipe(n1.rawStream)
+  t.after(() => {
+    n1.destroy()
+    n2.destroy()
+  })
+  r1.connect(n1)
+
+  // Peers before #1015 register only message types 0 (Invite) to 4 (DeviceInfo)
+  const oldPeer = new EventEmitter()
+  const channel = Protomux.from(n2).createChannel({
+    protocol: 'mapeo/rpc',
+    messages: Array.from({ length: 5 }, (_, type) => ({
+      encoding: cenc.raw,
+      onmessage: () => oldPeer.emit('message', type),
+    })),
+  })
+  channel.open()
+
+  const r1GotDeviceInfo = pEvent(r1, 'peers', (peers) => !!peers[0]?.name)
+  channel.messages[4].send(
+    Buffer.from(
+      DeviceInfo.encode({
+        name: 'old',
+        deviceType: 'mobile',
+        features: [],
+      }).finish()
+    )
+  )
+  const [peer] = await r1GotDeviceInfo
+
+  const r1GotInvite = pEvent(r1, 'invite')
+  channel.messages[0].send(Buffer.from(Invite.encode(testInvite()).finish()))
+  await r1GotInvite
+
+  // The old peer is still connected after receiving r1's ack, and r1 does not
+  // wait for an ack from it
+  const oldPeerGotInvite = pEvent(oldPeer, 'message', (type) => type === 0)
+  await pTimeout(r1.sendInvite(peer.deviceId, testInvite()), {
+    milliseconds: 1000,
+    message: 'sendInvite waited for an ack from an old peer',
+  })
+  await pTimeout(oldPeerGotInvite, { milliseconds: 1000 })
 })
 
 /**
