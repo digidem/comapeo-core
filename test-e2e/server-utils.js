@@ -32,7 +32,8 @@ if (USE_REMOTE_SERVER && LOCAL_SERVER_IMAGE) {
 }
 
 if (LOCAL_SERVER_IMAGE) {
-  // Pulled here so that the download does not count against a test's timeout
+  // Pulled here so that the download does not count against a test's timeout.
+  // Not pulled if present, because the image may only exist on this machine.
   const { failed } = await execa(
     'docker',
     ['image', 'inspect', LOCAL_SERVER_IMAGE],
@@ -53,24 +54,11 @@ export const MULTI_DEVICE_TEST_TIMEOUT = USE_REMOTE_SERVER
 const comapeoCoreUrl = new URL('..', import.meta.url)
 
 /**
- * @typedef {object} LocalTestServer
- * @prop {'local'} type
- * @prop {string} serverBaseUrl
- * @prop {FastifyInstance} server
- */
-
-/**
- * @typedef {object} RemoteTestServer
- * @prop {'remote'} type
- * @prop {string} serverBaseUrl
- */
-
-/**
  * Runs the server in-process, in a local docker container
  * (`LOCAL_SERVER_IMAGE`) or on Fly (`REMOTE_TEST_SERVER`).
  *
  * @param {import('node:test').TestContext} t
- * @returns {Promise<LocalTestServer | RemoteTestServer>}
+ * @returns {Promise<{ serverBaseUrl: string }>}
  */
 export async function createTestServer(t) {
   if (USE_REMOTE_SERVER) {
@@ -84,7 +72,7 @@ export async function createTestServer(t) {
 
 /**
  * @param {import('node:test').TestContext} t
- * @returns {Promise<RemoteTestServer>}
+ * @returns {Promise<{ serverBaseUrl: string }>}
  */
 async function createRemoteTestServer(t) {
   const appName = FLY_APP_PREFIX + Math.random().toString(36).slice(8)
@@ -147,19 +135,19 @@ async function createRemoteTestServer(t) {
     }
   }
 
-  return { type: 'remote', serverBaseUrl: `https://${appName}.fly.dev/` }
+  return { serverBaseUrl: `https://${appName}.fly.dev/` }
 }
 
 /**
  * @param {import('node:test').TestContext} t
  * @param {string} image
- * @returns {Promise<RemoteTestServer>}
+ * @returns {Promise<{ serverBaseUrl: string }>}
  */
 async function createDockerTestServer(t, image) {
   const name = 'comapeo-core-test-' + randomBytes(4).toString('hex')
   // Registered first, because a failed `docker run` can leave a container
   t.after(async () => {
-    // @ts-ignore `passed` is missing from some versions of @types/node
+    // @ts-expect-error `passed` is missing from some versions of @types/node
     if (!t.passed) {
       const { all } = await execa('docker', ['logs', '--tail', '100', name], {
         all: true,
@@ -199,13 +187,15 @@ async function createDockerTestServer(t, image) {
     await delay(500)
   }
 
-  return { type: 'remote', serverBaseUrl }
+  return { serverBaseUrl }
 }
 
 /** @param {string} serverBaseUrl */
 async function isHealthy(serverBaseUrl) {
   try {
-    const res = await fetch(new URL('healthcheck', serverBaseUrl))
+    const res = await fetch(new URL('healthcheck', serverBaseUrl), {
+      signal: AbortSignal.timeout(5_000),
+    })
     return res.ok
   } catch {
     return false
@@ -214,7 +204,7 @@ async function isHealthy(serverBaseUrl) {
 
 /**
  * @param {import('node:test').TestContext} t
- * @returns {Promise<LocalTestServer>}
+ * @returns {Promise<{ serverBaseUrl: string, server: FastifyInstance }>}
  */
 export async function createLocalTestServer(t) {
   const projectMigrationsFolder = new URL('./drizzle/project', comapeoCoreUrl)
@@ -254,7 +244,7 @@ export async function createLocalTestServer(t) {
     : createFastify().register(cloud.default, serverOptions)
   const serverBaseUrl = await server.listen()
   t.after(() => server.close())
-  return { type: 'local', server, serverBaseUrl }
+  return { server, serverBaseUrl }
 }
 
 /**

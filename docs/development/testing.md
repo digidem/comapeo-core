@@ -16,25 +16,21 @@ TODO!
 | `REMOTE_TEST_SERVER=true`                | Deploys `REMOTE_SERVER_IMAGE` to Fly; needs `flyctl` and `FLY_API_TOKEN`                 |
 
 Set only one of `LOCAL_SERVER_IMAGE` and `REMOTE_TEST_SERVER`. A few tests in
-`server.js` need to stop the server, so they always run it in-process.
+`server.js` need direct access to the server, so they always run it in-process.
 
-comapeo-cloud's CI tests a candidate image like this:
+To run the tests against an image:
 
 ```sh
-npm ci
-LOCAL_SERVER_IMAGE=ghcr.io/digidem/comapeo-cloud-ci:<tag> \
-  node --test --test-force-exit test-e2e/server.js
+LOCAL_SERVER_IMAGE=<image> node --test --test-force-exit test-e2e/server.js
 ```
 
 To test against an image built for another architecture, also set
 `DOCKER_DEFAULT_PLATFORM`, for example `linux/amd64`. When a test fails, the
 last lines of its server's logs are printed.
 
-Core's CI runs `server.js` against each released comapeo-cloud image
-(`.github/workflows/server-release-test.yml`), so that a core release is checked
-against the server versions that may be deployed. The list of images is in the
-workflow file; add each comapeo-cloud release to it. Pre-releases are not
-included.
+CI runs `server.js` against each released comapeo-cloud image listed in
+`.github/workflows/server-release-test.yml`, so that a core release is checked
+against the server versions that may be deployed. Add new releases there.
 
 ## How to write tests
 
