@@ -1,12 +1,9 @@
 import { valueOf } from '@comapeo/schema'
 import { generate } from '@mapeo/mock-data'
-import { execa } from 'execa'
 import createFastify from 'fastify'
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
 import test, { mock } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import fsPromises from 'node:fs/promises'
 import pDefer from 'p-defer'
 import { pEvent } from 'p-event'
 import pTimeout from 'p-timeout'
@@ -16,7 +13,6 @@ import {
   COORDINATOR_ROLE_ID,
   MEMBER_ROLE_ID,
 } from '../src/roles.js'
-import comapeoServer from '@comapeo/cloud'
 import {
   connectPeers,
   createManager,
@@ -25,9 +21,16 @@ import {
   waitForPeers,
   waitForSync,
 } from './utils.js'
-import { fileURLToPath } from 'node:url'
+import {
+  MULTI_DEVICE_TEST_TIMEOUT,
+  createLocalTestServer,
+  createTestServer,
+  findServerPeer,
+  log,
+  waitForNoPeersToBeConnected,
+  waitForSyncWithServer,
+} from './server-utils.js'
 import WebSocket from 'ws'
-import { temporaryDirectory } from 'tempy'
 
 import {
   IncompleteProjectDataError,
@@ -36,26 +39,7 @@ import {
   NetworkError,
 } from '../src/errors.js'
 
-/** @import { FastifyInstance } from 'fastify' */
 /** @import { MapeoManager } from '../src/mapeo-manager.js' */
-/** @import { MapeoProject } from '../src/mapeo-project.js' */
-/** @import { MemberInfo } from '../src/member-api.js' */
-/** @import { State as SyncState } from '../src/sync/sync-api.js' */
-
-const USE_REMOTE_SERVER = Boolean(process.env.REMOTE_TEST_SERVER)
-// Set by CI, which saves each app's logs and then destroys it after the run
-const CI_FLY_APP_PREFIX = process.env.FLY_APP_PREFIX
-const FLY_APP_PREFIX = CI_FLY_APP_PREFIX ?? 'comapeo-cloud-test-local-'
-// The image self-hosters deploy, so remote tests run against the latest release
-const REMOTE_SERVER_IMAGE =
-  process.env.REMOTE_SERVER_IMAGE ??
-  'docker.io/communityfirst/comapeo-cloud:latest'
-const FLY_CONFIG_PATH = fileURLToPath(
-  new URL('./fixtures/fly.toml', import.meta.url)
-)
-const MULTI_DEVICE_TEST_TIMEOUT = USE_REMOTE_SERVER ? 10 * 60_000 : 60_000
-
-const comapeoCoreUrl = new URL('..', import.meta.url)
 
 test('invalid base URLs', async (t) => {
   const manager = createManager('device0', t)
@@ -667,149 +651,6 @@ test(
 )
 
 /**
- * @typedef {object} LocalTestServer
- * @prop {'local'} type
- * @prop {string} serverBaseUrl
- * @prop {FastifyInstance} server
- */
-
-/**
- * @typedef {object} RemoteTestServer
- * @prop {'remote'} type
- * @prop {string} serverBaseUrl
- */
-
-/**
- * @param {import('node:test').TestContext} t
- * @returns {Promise<LocalTestServer | RemoteTestServer>}
- */
-async function createTestServer(t) {
-  if (USE_REMOTE_SERVER) {
-    return createRemoteTestServer(t)
-  } else {
-    return createLocalTestServer(t)
-  }
-}
-
-/**
- * @param {import('node:test').TestContext} t
- * @returns {Promise<RemoteTestServer>}
- */
-async function createRemoteTestServer(t) {
-  const appName = FLY_APP_PREFIX + Math.random().toString(36).slice(8)
-
-  /**
-   * @param {string[]} args
-   * @param {number} [timeout]
-   */
-  const flyctl = (args, timeout = 3 * 60_000) => {
-    log(t, `flyctl ${args.join(' ')}`)
-    return execa('flyctl', args, { stdio: 'inherit', timeout })
-  }
-
-  await flyctl([
-    'apps',
-    'create',
-    '--name',
-    appName,
-    '--org',
-    'digidem',
-    '--json',
-  ])
-  if (!CI_FLY_APP_PREFIX) {
-    t.after(() => flyctl(['apps', 'destroy', appName, '-y']))
-  }
-  await flyctl([
-    'secrets',
-    'set',
-    'SERVER_BEARER_TOKEN=ignored',
-    '--app',
-    appName,
-  ])
-
-  // Retry transient Fly failures; a healthy deploy takes well under a minute
-  const deployAttempts = 3
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await flyctl(
-        [
-          'deploy',
-          '--app',
-          appName,
-          '--config',
-          FLY_CONFIG_PATH,
-          '--image',
-          REMOTE_SERVER_IMAGE,
-          '--wait-timeout',
-          '3m',
-          '-e',
-          'SERVER_NAME=test server',
-          '-e',
-          'DEBUG=mapeo:*',
-        ],
-        4 * 60_000
-      )
-      break
-    } catch (err) {
-      if (attempt >= deployAttempts) throw err
-      await delay(10_000)
-    }
-  }
-
-  return { type: 'remote', serverBaseUrl: `https://${appName}.fly.dev/` }
-}
-
-/**
- * @param {import('node:test').TestContext} t
- * @returns {Promise<LocalTestServer>}
- */
-async function createLocalTestServer(t) {
-  const projectMigrationsFolder = new URL('./drizzle/project', comapeoCoreUrl)
-    .pathname
-  const clientMigrationsFolder = new URL('./drizzle/client', comapeoCoreUrl)
-    .pathname
-
-  const dbFolder = temporaryDirectory()
-  const coreStorage = temporaryDirectory()
-  const directories = [dbFolder, coreStorage]
-  async function closeDirs() {
-    await Promise.all(
-      directories.map((dir) =>
-        fsPromises.rm(dir, {
-          recursive: true,
-        })
-      )
-    )
-  }
-  t.after(closeDirs)
-
-  const server = createFastify()
-  server.register(comapeoServer, {
-    rootKey: randomBytes(16),
-    projectMigrationsFolder,
-    clientMigrationsFolder,
-    dbFolder,
-    coreStorage,
-    serverName: 'test server',
-    serverBearerToken: 'ignored',
-  })
-  const serverBaseUrl = await server.listen()
-  t.after(() => server.close())
-  return { type: 'local', server, serverBaseUrl }
-}
-
-/**
- * node:test prints a test's output only once it has finished, so these live
- * lines are the only record of where a hung test stopped.
- *
- * @param {import('node:test').TestContext} t
- * @param {string} message
- */
-function log(t, message) {
-  process.stderr.write(`${new Date().toISOString()} [${t.name}] ${message}\n`)
-}
-
-/**
  * @param {WebSocket} ws
  * @param {number} ms
  * @returns {WebSocket}
@@ -822,64 +663,4 @@ function delaySends(ws, ms) {
     }, ms)
   }
   return ws
-}
-
-/**
- * @param {MapeoProject} project
- * @returns {Promise<undefined | MemberInfo>}
- */
-async function findServerPeer(project) {
-  return (await project.$member.getMany({ includeLeft: true })).find(
-    (member) => member.deviceType === 'selfHostedServer'
-  )
-}
-
-/**
- * @param {MapeoManager} manager
- * @returns {Promise<void>}
- */
-function waitForNoPeersToBeConnected(manager) {
-  return new Promise((resolve) => {
-    const checkIfDone = async () => {
-      const isDone = (await manager.listLocalPeers()).every(
-        (peer) => peer.status === 'disconnected'
-      )
-      if (isDone) {
-        manager.off('local-peers', checkIfDone)
-        resolve()
-      }
-    }
-    manager.on('local-peers', checkIfDone)
-    checkIfDone()
-  })
-}
-
-/**
- * @param {MapeoProject} project
- * @param {string} serverDeviceId
- * @returns {Promise<void>}
- */
-async function waitForSyncWithServer(project, serverDeviceId) {
-  const initialState = project.$sync.getState()
-  if (isSyncedWithServer(initialState, serverDeviceId)) return
-  await pEvent(project.$sync, 'sync-state', {
-    filter: (state) => isSyncedWithServer(state, serverDeviceId),
-    timeout: 60_000,
-  })
-}
-
-/**
- * @param {SyncState} syncState
- * @param {string} serverDeviceId
- * @returns {boolean}
- */
-function isSyncedWithServer(syncState, serverDeviceId) {
-  const serverSyncState = syncState.remoteDeviceSyncState[serverDeviceId]
-  return Boolean(
-    serverSyncState &&
-      serverSyncState.initial.want === 0 &&
-      serverSyncState.initial.wanted === 0 &&
-      serverSyncState.data.want === 0 &&
-      serverSyncState.data.wanted === 0
-  )
 }
