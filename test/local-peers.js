@@ -2,17 +2,21 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { keyToId, projectKeyToProjectInviteId } from '../src/utils.js'
 import { LocalPeers, kTestOnlySendRawInvite } from '../src/local-peers.js'
-import { on, once } from 'events'
+import { EventEmitter, on, once } from 'events'
 import { replicate } from './helpers/local-peers.js'
 import { randomBytes } from 'node:crypto'
 import NoiseSecretStream from '@hyperswarm/secret-stream'
 import { KeyManager } from '@comapeo/crypto'
 import Protomux from 'protomux'
+import cenc from 'compact-encoding'
 import {
+  DeviceInfo,
   DeviceInfo_RPCFeatures,
+  Invite,
   InviteResponse_Decision,
 } from '../src/generated/rpc.js'
 import { pEvent } from 'p-event'
+import pTimeout from 'p-timeout'
 import { UnknownPeerError } from '../src/errors.js'
 
 test('sending and receiving invites', async () => {
@@ -315,21 +319,110 @@ test('connected peer has protomux instance', async () => {
   assert(Protomux.isProtomux(peer.protomux))
 })
 
-test('Device info with ack results in acks sent', async () => {
+test('Acks are sent to a peer whose device info has not arrived', async (t) => {
+  const { r1, destroy } = await connectR1ToAckingPeer()
+  t.after(() => destroy())
+
+  const { deviceId } = r1.peers[0]
+  const invite = testInvite()
+  const { inviteId } = invite
+
+  // r1 knows r2 supports acks, so each send resolves only once r2 acks it
+  await pTimeout(
+    Promise.all([
+      r1.sendInvite(deviceId, invite),
+      r1.sendInviteCancel(deviceId, { inviteId }),
+      r1.sendInviteResponse(deviceId, {
+        inviteId,
+        decision: InviteResponse_Decision.DECISION_UNSPECIFIED,
+      }),
+      r1.sendProjectJoinDetails(deviceId, {
+        inviteId,
+        projectKey: testProjectKey(),
+        encryptionKeys: { auth: randomBytes(16) },
+      }),
+    ]),
+    { milliseconds: 1000, message: 'Timed out waiting for acks from r2' }
+  )
+})
+
+test('Peers from before acks existed ignore acks and are not waited on', async (t) => {
+  const r1 = new LocalPeers()
+  const n1 = new NoiseSecretStream(true)
+  const n2 = new NoiseSecretStream(false)
+  n1.rawStream.pipe(n2.rawStream).pipe(n1.rawStream)
+  t.after(() => {
+    n1.destroy()
+    n2.destroy()
+  })
+  r1.connect(n1)
+
+  // Peers before #1015 register only message types 0 (Invite) to 4 (DeviceInfo)
+  const oldPeer = new EventEmitter()
+  const channel = Protomux.from(n2).createChannel({
+    protocol: 'mapeo/rpc',
+    messages: Array.from({ length: 5 }, (_, type) => ({
+      encoding: cenc.raw,
+      onmessage: () => oldPeer.emit('message', type),
+    })),
+  })
+  channel.open()
+
+  const r1GotDeviceInfo = pEvent(r1, 'peers', (peers) => !!peers[0]?.name)
+  channel.messages[4].send(
+    Buffer.from(
+      DeviceInfo.encode({
+        name: 'old',
+        deviceType: 'mobile',
+        features: [],
+      }).finish()
+    )
+  )
+  const [peer] = await r1GotDeviceInfo
+
+  const r1GotInvite = pEvent(r1, 'invite')
+  channel.messages[0].send(Buffer.from(Invite.encode(testInvite()).finish()))
+  await r1GotInvite
+
+  // The old peer is still connected after receiving r1's ack, and r1 does not
+  // wait for an ack from it
+  const oldPeerGotInvite = pEvent(oldPeer, 'message', (type) => type === 0)
+  await pTimeout(r1.sendInvite(peer.deviceId, testInvite()), {
+    milliseconds: 1000,
+    message: 'sendInvite waited for an ack from an old peer',
+  })
+  await pTimeout(oldPeerGotInvite, { milliseconds: 1000 })
+})
+
+/**
+ * Connect two LocalPeers where r1 knows its peer supports acks, but r2 has no
+ * device info from r1
+ */
+async function connectR1ToAckingPeer() {
   const r1 = new LocalPeers()
   const r2 = new LocalPeers()
+  const destroy = replicate(r1, r2)
 
-  /** @type {import('../src/generated/rpc.js').DeviceInfo} */
-  const validDeviceInfo = {
+  const [, r2Peers] = await Promise.all([
+    pEvent(r1, 'peers'),
+    pEvent(r2, 'peers'),
+  ])
+
+  const r1GotDeviceInfo = pEvent(r1, 'peers')
+  await r2.sendDeviceInfo(r2Peers[0].deviceId, {
     name: 'mapeo',
     deviceType: 'mobile',
     features: [DeviceInfo_RPCFeatures.ack],
-  }
+  })
+  await r1GotDeviceInfo
 
-  const inviteId = testInviteId()
+  return { r1, r2, destroy }
+}
 
-  const validInvite = {
-    inviteId,
+/** @returns {import('../src/generated/rpc.js').Invite} */
+function testInvite() {
+  return {
+    inviteId: testInviteId(),
     projectInviteId: testProjectInviteId(),
     projectName: 'Mapeo Project',
     invitorName: 'device0',
@@ -337,113 +430,7 @@ test('Device info with ack results in acks sent', async () => {
     leaveOnFail: false,
     invitorWroteDeviceInfo: false,
   }
-
-  const validProjectJoinDetails = {
-    inviteId,
-    projectKey: testProjectKey(),
-    encryptionKeys: { auth: randomBytes(16) },
-  }
-
-  replicate(r1, r2)
-
-  const peers = await pEvent(r1, 'peers')
-
-  r1.sendDeviceInfo(peers[0].deviceId, validDeviceInfo)
-
-  const timeout = 100
-
-  const onInviteAck = pEvent(r1, 'invite-ack', { timeout })
-  const onInviteCancelAck = pEvent(r1, 'invite-cancel-ack', { timeout })
-  const onInviteResponseAck = pEvent(r1, 'invite-response-ack', { timeout })
-  const onProjectJoinDetailsAck = pEvent(r1, 'got-project-details-ack', {
-    timeout,
-  })
-
-  const { deviceId } = peers[0]
-
-  await Promise.all([
-    r1.sendInvite(deviceId, validInvite),
-    r1.sendInviteCancel(deviceId, {
-      inviteId,
-    }),
-    r1.sendInviteResponse(deviceId, {
-      inviteId,
-      decision: InviteResponse_Decision.DECISION_UNSPECIFIED,
-    }),
-    r1.sendProjectJoinDetails(deviceId, validProjectJoinDetails),
-  ])
-
-  await Promise.all([
-    onInviteAck,
-    onInviteCancelAck,
-    onInviteResponseAck,
-    onProjectJoinDetailsAck,
-  ])
-})
-
-test('Device info without ack results in no acks sent', async () => {
-  const r1 = new LocalPeers()
-  const r2 = new LocalPeers()
-
-  /** @type {import('../src/generated/rpc.js').DeviceInfo} */
-  const expectedDeviceInfo = {
-    name: 'mapeo',
-    deviceType: 'mobile',
-    features: [],
-  }
-
-  const inviteId = testInviteId()
-
-  const validInvite = {
-    inviteId,
-    projectInviteId: testProjectInviteId(),
-    projectName: 'Mapeo Project',
-    invitorName: 'device0',
-    sendStats: false,
-    leaveOnFail: false,
-    invitorWroteDeviceInfo: false,
-  }
-
-  const validProjectJoinDetails = {
-    inviteId,
-    projectKey: testProjectKey(),
-    encryptionKeys: { auth: randomBytes(16) },
-  }
-
-  replicate(r1, r2)
-
-  const peers = await pEvent(r1, 'peers')
-
-  r1.sendDeviceInfo(peers[0].deviceId, expectedDeviceInfo)
-
-  const timeout = 100
-
-  const onInviteAck = pEvent(r1, 'invite-ack', { timeout })
-  const onInviteCancelAck = pEvent(r1, 'invite-cancel-ack', { timeout })
-  const onInviteResponseAck = pEvent(r1, 'invite-response-ack', { timeout })
-  const onProjectJoinDetailsAck = pEvent(r1, 'got-project-details-ack', {
-    timeout,
-  })
-
-  const { deviceId } = peers[0]
-
-  await Promise.all([
-    r1.sendInvite(deviceId, validInvite),
-    r1.sendInviteCancel(deviceId, {
-      inviteId,
-    }),
-    r1.sendInviteResponse(deviceId, {
-      inviteId,
-      decision: InviteResponse_Decision.DECISION_UNSPECIFIED,
-    }),
-    r1.sendProjectJoinDetails(deviceId, validProjectJoinDetails),
-  ])
-
-  assert.rejects(() => onInviteAck)
-  assert.rejects(() => onInviteCancelAck)
-  assert.rejects(() => onInviteResponseAck)
-  assert.rejects(() => onProjectJoinDetailsAck)
-})
+}
 
 function testInviteId() {
   return randomBytes(32)
