@@ -423,19 +423,6 @@ async function connectR1ToAckingPeer() {
   return { r1, r2, destroy }
 }
 
-/** @returns {import('../src/generated/rpc.js').Invite} */
-function testInvite() {
-  return {
-    inviteId: testInviteId(),
-    projectInviteId: testProjectInviteId(),
-    projectName: 'Mapeo Project',
-    invitorName: 'device0',
-    sendStats: false,
-    leaveOnFail: false,
-    invitorWroteDeviceInfo: false,
-  }
-}
-
 test('Ack received while waiting for drain resolves send', async (t) => {
   const { r1, destroy } = await connectR1ToAckingPeer()
   t.after(() => destroy())
@@ -486,30 +473,6 @@ test('Disconnect while waiting for drain rejects with the before-sending error',
   // Surface an unhandled rejection from the ack waiter in this test
   await setImmediate()
 })
-
-/**
- * Connect two LocalPeers where r1 knows its peer supports acks
- */
-async function connectR1ToAckingPeer() {
-  const r1 = new LocalPeers()
-  const r2 = new LocalPeers()
-  const destroy = replicate(r1, r2)
-
-  const [, r2Peers] = await Promise.all([
-    pEvent(r1, 'peers'),
-    pEvent(r2, 'peers'),
-  ])
-
-  const r1GotDeviceInfo = pEvent(r1, 'peers')
-  await r2.sendDeviceInfo(r2Peers[0].deviceId, {
-    name: 'mapeo',
-    deviceType: 'mobile',
-    features: [DeviceInfo_RPCFeatures.ack],
-  })
-  await r1GotDeviceInfo
-
-  return { r1, r2, destroy }
-}
 
 /**
  * Make writes to the stream report backpressure while still writing the data,
