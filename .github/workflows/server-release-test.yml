@@ -1,0 +1,63 @@
+# Runs test-e2e/server.js against released comapeo-cloud images in docker, so a
+# core change is checked against the server versions that may be deployed.
+
+name: Server e2e released images test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Explicit bash runs with -eo pipefail
+    shell: bash
+
+jobs:
+  # A core release should have been tested against the latest server release,
+  # so this fails on release PRs. On other PRs it only warns, so that a
+  # comapeo-cloud release does not block unrelated work.
+  image-list:
+    name: Latest comapeo-cloud release is tested
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          LEVEL: ${{ startsWith(github.head_ref, 'release/') && 'error' || 'warning' }}
+        run: |
+          file=.github/workflows/server-release-test.yml
+          tag=$(gh api repos/digidem/comapeo-cloud/releases/latest --jq .tag_name)
+          image="ghcr.io/digidem/comapeo-cloud:${tag#v}"
+          if sed 's/^ *//' "$file" | grep -Fxq -- "- $image"; then
+            exit 0
+          fi
+          echo "::$LEVEL::$image is not in the image list in $file"
+          [ "$LEVEL" = warning ]
+
+  server-release-e2e:
+    name: Server e2e test (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Add each comapeo-cloud release here; pre-releases are left out because they are not meant to be deployed
+        image:
+          - ghcr.io/digidem/comapeo-cloud:0.4.0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - run: npm run build --if-present
+      - name: Run server tests
+        env:
+          LOCAL_SERVER_IMAGE: ${{ matrix.image }}
+        run: node --test --test-force-exit test-e2e/server.js
