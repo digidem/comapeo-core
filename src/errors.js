@@ -549,6 +549,12 @@ export const InvalidDrizzleJournalError = createErrorClass({
   status: 400,
 })
 
+export const DataStoreClosedError = createErrorClass({
+  code: 'DATA_STORE_CLOSED_ERROR',
+  message: 'Unable to invoke {method}, DataStore is closed',
+  status: 503,
+})
+
 export const InvalidIdentityProofError = createErrorClass({
   code: 'INVALID_IDENTITY_PROOF_ERROR',
   message: 'Invalid identity proof',

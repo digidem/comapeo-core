@@ -654,7 +654,7 @@ export class SyncApi extends TypedEmitter {
       )
       return
     }
-    psc.dispose()
+    psc.close()
     this.#peerSyncControllers.delete(protomux)
     this.#pendingDiscoveryKeys.delete(protomux)
     // State is per device, so keep it while another connection to it is open

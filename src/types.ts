@@ -166,6 +166,7 @@ export type HypercorePeer = {
   protomux: Protomux<OpenedNoiseStream>
   remotePublicKey: Buffer
   remoteBitfield: HypercoreRemoteBitfield
+  remoteContiguousLength: number
   onbitfield: (options: { start: number; bitfield: Buffer }) => void
   onrange: (options: { drop: boolean; start: number; length: number }) => void
 }
