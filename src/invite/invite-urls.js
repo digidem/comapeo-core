@@ -58,6 +58,16 @@ export function parseInviteURL(url) {
 
   const params = new URLSearchParams(hash.slice(1))
 
+  // Checked first so a future version can change any other part of the link
+  const versionParamName = URL_PARAM_MAPPINGS.version
+  const version = params.get(versionParamName)
+  if (!version) {
+    throw new MissingInviteURLParameter({ paramName: versionParamName })
+  }
+  if (version !== URL_VERSION) {
+    throw new InvalidInviteURLVersion({ version, expected: URL_VERSION })
+  }
+
   /**
    * @type {Partial<InviteLinkParams>}
    */
@@ -89,13 +99,6 @@ export function parseInviteURL(url) {
       // @ts-ignore It complains about the use of Partial
       opts[/**@type {keyof InviteLinkParams}*/ (optName)] = value
     }
-  }
-
-  if (opts.version !== URL_VERSION) {
-    throw new InvalidInviteURLVersion({
-      version: opts.version,
-      expected: URL_VERSION,
-    })
   }
 
   return validateGotAllURLOpts(opts)
