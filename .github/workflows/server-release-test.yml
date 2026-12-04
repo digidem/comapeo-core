@@ -22,7 +22,7 @@ jobs:
   # so this fails on release PRs. On other PRs it only warns, so that a
   # comapeo-cloud release does not block unrelated work.
   image-list:
-    name: Latest comapeo-cloud release is tested
+    name: Server image list is up to date
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
