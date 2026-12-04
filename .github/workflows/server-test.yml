@@ -34,10 +34,12 @@ jobs:
       - uses: superfly/flyctl-actions/setup-flyctl@master
       - run: npm ci
       - run: npm run build --if-present
-      # The remote tests deploy a mutable tag, so record which image it was
-      - name: Show comapeo-cloud image
+      # The newest release in the list, not :latest, so that a comapeo-cloud
+      # release changes what is tested here only through a change to the list
+      - name: Choose the comapeo-cloud image
         run: |
-          image=ghcr.io/digidem/comapeo-cloud:latest
+          image="ghcr.io/digidem/comapeo-cloud:$(jq -r 'last' test-e2e/server-images.json)"
+          echo "REMOTE_SERVER_IMAGE=$image" >> "$GITHUB_ENV"
           echo "$image $(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | jq -r .digest)" || true
       - name: Run server tests
         # A step timeout, unlike the job timeout, still lets the steps below run
