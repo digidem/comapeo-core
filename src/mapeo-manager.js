@@ -66,7 +66,11 @@ import {
   RPCDisconnectBeforeAckError,
   SyncTimeoutError,
 } from './errors.js'
-import { WebSocket } from 'ws'
+import {
+  buildUserAgent,
+  createMakeWebsocket,
+  isValidAppInfo,
+} from './lib/server-request.js'
 import { excludeKeys } from 'filter-obj'
 import { migrate } from './lib/drizzle-helpers.js'
 import { RemoteDiscovery } from './discovery/remote-discovery.js'
@@ -194,6 +198,7 @@ export class MapeoManager extends TypedEmitter {
   #l
   #defaultConfigPath
   #makeWebsocket
+  #userAgent
   #defaultIsArchiveDevice
   #untrustedTimeout
   #initialSyncTimeoutMs
@@ -218,7 +223,8 @@ export class MapeoManager extends TypedEmitter {
    * @param {boolean} [opts.defaultIsArchiveDevice] Whether the node is an archive device by default
    * @param {number} [opts.untrustedTimeout] How long to wait before disconnecting an untrusted peer
    * @param {number} [opts.__testOnlyInitialSyncTimeoutMs] Warning: Do not use! Overrides how long initial sync after joining or leaving a project may go without progress before giving up
-   * @param {(url: string) => WebSocket} [opts.makeWebsocket]
+   * @param {(url: string) => import('ws').WebSocket} [opts.makeWebsocket]
+   * @param {import('./lib/server-request.js').AppInfo} [opts.appInfo] Name, version and platform of the app. Added to the `User-Agent` header of requests to servers, so a server can tell which app versions sync with it. Invalid values are ignored.
    * @param {import('hyperswarm').SwarmOpts} [opts.swarm]
    */
   constructor({
@@ -237,7 +243,8 @@ export class MapeoManager extends TypedEmitter {
     defaultIsArchiveDevice = DEFAULT_IS_ARCHIVE_DEVICE,
     untrustedTimeout = UNTRUSTED_TIMEOUT,
     __testOnlyInitialSyncTimeoutMs = INITIAL_SYNC_TIMEOUT_MS,
-    makeWebsocket = (url) => new WebSocket(url),
+    makeWebsocket,
+    appInfo,
   }) {
     super()
     this.#keyManager = new KeyManager(rootKey, { masterKey })
@@ -246,9 +253,13 @@ export class MapeoManager extends TypedEmitter {
     this.#defaultIsArchiveDevice = defaultIsArchiveDevice
     this.#untrustedTimeout = untrustedTimeout
     this.#initialSyncTimeoutMs = __testOnlyInitialSyncTimeoutMs
-    this.#makeWebsocket = makeWebsocket
     const logger = (this.#loggerBase = new Logger({ deviceId: this.#deviceId }))
     this.#l = Logger.create('manager', logger)
+    if (appInfo !== undefined && !isValidAppInfo(appInfo)) {
+      this.#l.log('Ignoring invalid appInfo: %o', appInfo)
+    }
+    this.#userAgent = buildUserAgent(appInfo)
+    this.#makeWebsocket = makeWebsocket ?? createMakeWebsocket(this.#userAgent)
     this.#dbFolder = dbFolder
     this.#projectMigrationsFolder = projectMigrationsFolder
     const sqlite = new Database(
@@ -781,6 +792,7 @@ export class MapeoManager extends TypedEmitter {
       getMediaBaseUrl: this.#getMediaBaseUrl.bind(this),
       isArchiveDevice,
       makeWebsocket: this.#makeWebsocket,
+      userAgent: this.#userAgent,
       getFallbackProjectInfo: () => {
         return this.#db
           .select({ projectInfo: projectKeysTable.projectInfo })

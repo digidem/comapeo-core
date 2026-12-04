@@ -66,7 +66,7 @@ import {
   UnexpectedDocSchemaError,
   ProjectLeftError,
 } from './errors.js'
-import { WebSocket } from 'ws'
+import { CORE_USER_AGENT, defaultMakeWebsocket } from './lib/server-request.js'
 
 import ensureError from 'ensure-error'
 import ReadyResource from 'ready-resource'
@@ -184,7 +184,8 @@ export class MapeoProject extends ReadyResource {
    * @param {IndexWriter} opts.sharedIndexWriter
    * @param {CoreStorage} opts.coreStorage Folder to store all hypercore data
    * @param {(mediaType: 'blobs' | 'icons') => Promise<string>} opts.getMediaBaseUrl
-   * @param {(url: string) => WebSocket} [opts.makeWebsocket]
+   * @param {(url: string) => import('ws').WebSocket} [opts.makeWebsocket]
+   * @param {string} [opts.userAgent] `User-Agent` header for requests to servers
    * @param {import('./local-peers.js').LocalPeers} opts.localPeers
    * @param {import('./invite/invite-links-api.js').InviteLinksApi} opts.inviteLinks
    * @param {import('./invite/invite-link-rpc.js').InviteLinkRPC} opts.inviteLinkRPC
@@ -204,7 +205,8 @@ export class MapeoProject extends ReadyResource {
     projectSecretKey,
     encryptionKeys,
     getMediaBaseUrl,
-    makeWebsocket = (url) => new WebSocket(url),
+    makeWebsocket = defaultMakeWebsocket,
+    userAgent = CORE_USER_AGENT,
     localPeers,
     inviteLinks,
     inviteLinkRPC,
@@ -446,6 +448,7 @@ export class MapeoProject extends ReadyResource {
       inviteLinkRPC,
       getSwarmPublicKey: this.#getSwarmPublicKey,
       makeWebsocket,
+      userAgent,
       getReplicationStream,
       waitForSyncWithPeer: (deviceId, namespaces, abortSignal) =>
         this.$sync[kWaitForSyncWithPeer](deviceId, namespaces, abortSignal),

@@ -136,6 +136,8 @@ async function createRemoteTestServer(t) {
           'SERVER_NAME=test server',
           '-e',
           'DEBUG=mapeo:*',
+          '-e',
+          'TELEMETRY=false',
         ],
         4 * 60_000
       )
@@ -184,6 +186,8 @@ async function createDockerTestServer(t, image) {
     'SERVER_BEARER_TOKEN=ignored',
     '--env',
     'SERVER_NAME=test server',
+    '--env',
+    'TELEMETRY=false',
     image,
   ])
 
