@@ -5,6 +5,7 @@ coverage
 tmp
 proto/build
 /dist
+/src/lib/version.js
 !/drizzle/**/*.sql
 .eslintcache
 docs/api/html/*
