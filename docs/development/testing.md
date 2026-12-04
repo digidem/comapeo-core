@@ -29,16 +29,15 @@ To test against an image built for another architecture, also set
 last lines of its server's logs are printed.
 
 CI runs `server.js` against each comapeo-cloud release listed in
-`test-e2e/server-images.json`, oldest first, so that a core release is checked
-against the server versions that may be deployed. The Fly tests deploy the last
-(newest) release in the list. A weekly workflow, `server-images.yml`, opens
-a pull request when a comapeo-cloud release is missing: the list holds the newest
-patch release of each minor version, from the oldest version in the file on. A
-release pull request fails while the list is out of date, and other pull
-requests show a warning. To update it by hand, run
-`node scripts/update-server-images.js`. To stop testing an old server version,
-remove it from the start of the list. Prereleases are left out, because they are not
-deployed on servers people use.
+`test-e2e/server-images.json`, and the Fly tests deploy the newest one. A weekly
+workflow, `server-images.yml`, opens a pull request when a release is missing,
+and a release pull request fails while the list is out of date. To update it by
+hand, run `node scripts/update-server-images.js`; to stop testing an old server
+version, remove it from the start of the list.
+
+[Compatibility testing](https://github.com/digidem/comapeo-cloud/blob/main/docs/compatibility-testing.md)
+in comapeo-cloud describes how core and the server are tested against each
+other's releases in both repositories, and why.
 
 ## How to write tests
 
