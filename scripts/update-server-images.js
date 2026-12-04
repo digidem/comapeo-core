@@ -6,6 +6,7 @@
 //
 // Usage: node scripts/update-server-images.js [--check]
 // With --check it changes nothing and exits with 1 if the file is out of date.
+// It exits with 2 if it could not list the releases.
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -20,7 +21,15 @@ if (!oldest) throw new Error('test-e2e/server-images.json is empty')
 
 /** @type {Map<string, string>} newest version of each major.minor */
 const newest = new Map()
-for (const version of await stableReleases()) {
+/** @type {string[]} */
+let released
+try {
+  released = await stableReleases()
+} catch (err) {
+  console.error('Could not list the comapeo-cloud releases:', err)
+  process.exit(2)
+}
+for (const version of released) {
   if (compare(version, oldest) < 0) continue
   const minor = version.split('.').slice(0, 2).join('.')
   const seen = newest.get(minor)

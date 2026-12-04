@@ -50,13 +50,20 @@ jobs:
             exit 0
           fi
           branch=ci/update-server-images
+          # An open pull request with the same list needs no new push, which
+          # would run CI again for nothing
+          open=$(gh pr list --head "$branch" --state open --json number --jq length)
+          if [ "$open" != 0 ] && git fetch --quiet origin "$branch" && git diff --quiet FETCH_HEAD -- test-e2e/server-images.json; then
+            echo "The open pull request already has this list"
+            exit 0
+          fi
           images=$(jq -r 'join(", ")' test-e2e/server-images.json)
           git config user.name "${APP_SLUG}[bot]"
           git config user.email "${BOT_USER_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
           git switch -c "$branch"
           git commit -am "test: test against comapeo-cloud $images"
           git push --force origin "$branch"
-          if [ "$(gh pr list --head "$branch" --state open --json number --jq length)" = 0 ]; then
+          if [ "$open" = 0 ]; then
             gh pr create --base main --head "$branch" \
               --title "test: update the comapeo-cloud releases tested against" \
               --body "Opened by \`server-images.yml\` because a comapeo-cloud release is missing from \`test-e2e/server-images.json\`. The list is now: $images."
