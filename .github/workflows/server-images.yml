@@ -35,35 +35,21 @@ jobs:
         with:
           token: ${{ steps.app-token.outputs.token }}
       - name: Update the list
+        id: list
         env:
           GH_TOKEN: ${{ github.token }}
-        run: scripts/update-server-images.sh
-      - name: Open or update the pull request
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-          BOT_USER_ID: ${{ vars.PR_BOT_USER_ID }}
         run: |
-          if git diff --quiet; then
-            echo "The list is up to date"
-            exit 0
-          fi
-          branch=ci/update-server-images
-          # An open pull request with the same list needs no new push, which
-          # would run CI again for nothing
-          open=$(gh pr list --head "$branch" --state open --json number --jq length)
-          if [ "$open" != 0 ] && git fetch --quiet origin "$branch" && git diff --quiet FETCH_HEAD -- test-e2e/server-images.json; then
-            echo "The open pull request already has this list"
-            exit 0
-          fi
-          images=$(jq -r 'join(", ")' test-e2e/server-images.json)
-          git config user.name "${APP_SLUG}[bot]"
-          git config user.email "${BOT_USER_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
-          git switch -c "$branch"
-          git commit -am "test: test against comapeo-cloud $images"
-          git push --force origin "$branch"
-          if [ "$open" = 0 ]; then
-            gh pr create --base main --head "$branch" \
-              --title "test: update the comapeo-cloud releases tested against" \
-              --body "Opened by \`server-images.yml\` because a comapeo-cloud release is missing from \`test-e2e/server-images.json\`. The list is now: $images."
-          fi
+          scripts/update-server-images.sh
+          echo "images=$(jq -r 'join(", ")' test-e2e/server-images.json)" >> "$GITHUB_OUTPUT"
+      # Does nothing if the list is unchanged, and doesn't push again when the
+      # open pull request already has this list. The commit is made through
+      # the API, so it is signed and shows as the PR bot's.
+      - name: Open or update the pull request
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          sign-commits: true
+          branch: ci/update-server-images
+          commit-message: 'test: test against comapeo-cloud ${{ steps.list.outputs.images }}'
+          title: 'test: update the comapeo-cloud releases tested against'
+          body: 'Opened by `server-images.yml` because a comapeo-cloud release is missing from `test-e2e/server-images.json`. The list is now: ${{ steps.list.outputs.images }}.'
