@@ -32,7 +32,7 @@ CI runs `server.js` against each comapeo-cloud release listed in
 `test-e2e/server-images.json`, and the Fly tests deploy the newest one. A weekly
 workflow, `server-images.yml`, opens a pull request when a release is missing,
 and a release pull request fails while the list is out of date. To update it by
-hand, run `node scripts/update-server-images.js`; to stop testing an old server
+hand, run `scripts/update-server-images.sh`; to stop testing an old server
 version, remove it from the start of the list.
 
 [Compatibility testing](https://github.com/digidem/comapeo-cloud/blob/main/docs/compatibility-testing.md)
