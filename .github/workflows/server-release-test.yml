@@ -18,9 +18,10 @@ defaults:
     shell: bash
 
 jobs:
-  # A core release should have been tested against the latest server release,
-  # so this fails on release PRs. On other PRs it only warns, so that a
-  # comapeo-cloud release does not block unrelated work.
+  # A core release should have been tested against every supported server
+  # release, so this fails on release PRs while the list is out of date. On
+  # other PRs it only warns, so that a comapeo-cloud release does not block
+  # unrelated work. server-images.yml opens a pull request to update the list.
   image-list:
     name: Server image list is up to date
     runs-on: ubuntu-latest
@@ -31,12 +32,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LEVEL: ${{ startsWith(github.head_ref, 'release/') && 'error' || 'warning' }}
         run: |
-          file=test-e2e/server-images.json
-          tag=$(gh api repos/digidem/comapeo-cloud/releases/latest --jq .tag_name)
-          if jq -e --arg v "${tag#v}" 'any(.[]; . == $v)' "$file" >/dev/null; then
-            exit 0
-          fi
-          echo "::$LEVEL::comapeo-cloud ${tag#v} is not in $file"
+          status=0
+          scripts/update-server-images.sh --check || status=$?
+          case $status in
+            0) exit 0 ;;
+            1) echo "::$LEVEL::test-e2e/server-images.json is missing a comapeo-cloud release; see this step's log" ;;
+            *) echo "::$LEVEL::Could not check test-e2e/server-images.json; see this step's log" ;;
+          esac
           [ "$LEVEL" = warning ]
 
   images:
