@@ -31,25 +31,36 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LEVEL: ${{ startsWith(github.head_ref, 'release/') && 'error' || 'warning' }}
         run: |
-          file=.github/workflows/server-release-test.yml
+          file=test-e2e/server-images.json
           tag=$(gh api repos/digidem/comapeo-cloud/releases/latest --jq .tag_name)
-          image="ghcr.io/digidem/comapeo-cloud:${tag#v}"
-          if sed 's/^ *//' "$file" | grep -Fxq -- "- $image"; then
+          if jq -e --arg v "${tag#v}" 'any(.[]; . == $v)' "$file" >/dev/null; then
             exit 0
           fi
-          echo "::$LEVEL::$image is not in the image list in $file"
+          echo "::$LEVEL::comapeo-cloud ${tag#v} is not in $file"
           [ "$LEVEL" = warning ]
+
+  images:
+    name: Read the server image list
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      images: ${{ steps.read.outputs.images }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        run: |
+          images=$(jq -c 'map("ghcr.io/digidem/comapeo-cloud:" + .)' test-e2e/server-images.json)
+          echo "images=$images" >> "$GITHUB_OUTPUT"
 
   server-release-e2e:
     name: Server e2e test (${{ matrix.image }})
+    needs: images
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        # Add each comapeo-cloud release here; pre-releases are left out because they are not meant to be deployed
-        image:
-          - ghcr.io/digidem/comapeo-cloud:0.4.0
+        image: ${{ fromJSON(needs.images.outputs.images) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -61,3 +72,19 @@ jobs:
         env:
           LOCAL_SERVER_IMAGE: ${{ matrix.image }}
         run: node --test --test-force-exit test-e2e/server.js
+
+  # One name for the ruleset to require, whatever images are in the list. It
+  # runs even when the jobs above fail, because a skipped required check passes.
+  server-release-e2e-result:
+    name: Server e2e released images
+    needs: [images, server-release-e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          IMAGES: ${{ needs.images.result }}
+          TESTS: ${{ needs.server-release-e2e.result }}
+        run: |
+          echo "Image list: $IMAGES, server tests: $TESTS"
+          [ "$IMAGES" = success ] && [ "$TESTS" = success ]
