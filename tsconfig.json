@@ -38,7 +38,8 @@
     "types/**/*.d.ts",
     "test/**/*",
     "test-e2e/**/*",
-    "scripts/build-iso6393.mjs"
+    "scripts/build-iso6393.mjs",
+    "scripts/update-server-images.js"
   ],
   "exclude": ["node_modules", "src/generated/*.js"]
 }

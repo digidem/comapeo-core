@@ -1,0 +1,63 @@
+# Keeps test-e2e/server-images.json in step with comapeo-cloud's releases, by
+# opening a pull request when a release is missing from it. The pull request is
+# opened by the PR bot app, because one opened with GITHUB_TOKEN would not run
+# CI.
+
+name: Update server image list
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-images
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.PR_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.PR_BOT_PRIVATE_KEY }}
+      - uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      # For Prettier, which formats the list
+      - run: npm ci --ignore-scripts
+      - name: Update the list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/update-server-images.js
+      - name: Open or update the pull request
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          BOT_USER_ID: ${{ vars.PR_BOT_USER_ID }}
+        run: |
+          if git diff --quiet; then
+            echo "The list is up to date"
+            exit 0
+          fi
+          branch=ci/update-server-images
+          images=$(jq -r 'join(", ")' test-e2e/server-images.json)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${BOT_USER_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "test: test against comapeo-cloud $images"
+          git push --force origin "$branch"
+          if [ "$(gh pr list --head "$branch" --state open --json number --jq length)" = 0 ]; then
+            gh pr create --base main --head "$branch" \
+              --title "test: update the comapeo-cloud releases tested against" \
+              --body "Opened by \`server-images.yml\` because a comapeo-cloud release is missing from \`test-e2e/server-images.json\`. The list is now: $images."
+          fi
