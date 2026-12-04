@@ -1,8 +1,5 @@
-import { createRequire } from 'node:module'
 import WebSocket from 'ws'
-
-const require = createRequire(import.meta.url)
-const { version: CORE_VERSION } = require('../../package.json')
+import { CORE_VERSION } from './version.js'
 
 export const CORE_USER_AGENT = `comapeo-core/${CORE_VERSION}`
 

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { once } from 'node:events'
-import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
 import { WebSocketServer } from 'ws'
 import {
   buildUserAgent,
@@ -10,15 +10,21 @@ import {
   defaultMakeWebsocket,
   CORE_USER_AGENT,
 } from '../../src/lib/server-request.js'
+import { CORE_VERSION } from '../../src/lib/version.js'
 
-const require = createRequire(import.meta.url)
-const { version } = require('../../package.json')
+const { version } = JSON.parse(
+  readFileSync(new URL('../../package.json', import.meta.url), 'utf8')
+)
 
 const validAppInfo = {
   name: 'CoMapeo-Mobile',
   version: '15.0.0',
   platform: 'android',
 }
+
+test('CORE_VERSION matches package.json', () => {
+  assert.equal(CORE_VERSION, version)
+})
 
 test('CORE_USER_AGENT uses the package version', () => {
   assert.equal(CORE_USER_AGENT, `comapeo-core/${version}`)
