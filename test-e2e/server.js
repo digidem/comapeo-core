@@ -5,7 +5,6 @@ import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import pDefer from 'p-defer'
-import { pEvent } from 'p-event'
 import pTimeout from 'p-timeout'
 import { map } from 'iterpal'
 import {
@@ -23,6 +22,7 @@ import {
 } from './utils.js'
 import {
   MULTI_DEVICE_TEST_TIMEOUT,
+  USE_REMOTE_SERVER,
   createLocalTestServer,
   createTestServer,
   findServerPeer,
@@ -30,7 +30,7 @@ import {
   waitForNoPeersToBeConnected,
   waitForSyncWithServer,
 } from './server-utils.js'
-import WebSocket from 'ws'
+import { createTcpProxy } from './tcp-proxy.js'
 
 import {
   IncompleteProjectDataError,
@@ -298,58 +298,41 @@ test('adding a server peer', async (t) => {
 })
 
 test('adding a server peer and getting stream errors in connectServers', async (t) => {
-  let failNext = false
-  /** @type {import('p-defer').DeferredPromise<WebSocket>} */
-  let nextWebsocket = pDefer()
-  /**
-   * @param {string} url
-   * @returns {WebSocket}
-   */
-  function makeWebsocket(url) {
-    const ws = new WebSocket(url)
-    if (failNext) {
-      failNext = false
-      process.nextTick(() => {
-        ws.emit('error', new Error('Unexpected error'))
-        // A real ws error always tears the socket down
-        ws.terminate()
-      })
-    }
-    nextWebsocket.resolve(ws)
-    return ws
-  }
-
-  const manager = createManager('device0', t, {
-    makeWebsocket,
-  })
+  const manager = createManager('device0', t)
   await manager.setDeviceInfo({ name: 'device0', deviceType: 'mobile' })
 
   const projectId = await manager.createProject({ name: 'foo' })
   const project = await manager.getProject(projectId)
 
-  const { serverBaseUrl } = await createTestServer(t)
+  // A TCP proxy can't stand in for a remote server, which needs TLS
+  const { serverBaseUrl } = USE_REMOTE_SERVER
+    ? await createLocalTestServer(t)
+    : await createTestServer(t)
+  const proxy = await createTcpProxy(t, serverBaseUrl)
 
-  await project.$member.addServerPeer(serverBaseUrl, {
+  await project.$member.addServerPeer(proxy.url, {
     dangerouslyAllowInsecureConnections: true,
   })
 
   const serverPeer = await findServerPeer(project)
   assert(serverPeer, 'expected a server peer to be found by the client')
 
-  failNext = true
-  nextWebsocket = pDefer()
+  const failedConnectionClosed = proxy.failNextConnection()
   project.$sync.connectServers()
-  const failingWebsocket = await nextWebsocket.promise
-  await pEvent(failingWebsocket, 'close', { rejectionEvents: [] })
+  await failedConnectionClosed
 
-  nextWebsocket = pDefer()
+  const nextConnection = proxy.nextConnection()
   project.$sync.connectServers()
-  const retryWebsocket = await nextWebsocket.promise
-  assert.notEqual(retryWebsocket, failingWebsocket, 'reconnects after an error')
-  await pEvent(retryWebsocket, 'open')
+  const retryConnection = await nextConnection
+  const response = await retryConnection.firstResponseChunk
+  assert.match(
+    response.toString(),
+    /^HTTP\/1\.1 101 /,
+    'reconnects after an error'
+  )
 
   project.$sync.disconnectServers()
-  await pEvent(retryWebsocket, 'close')
+  await retryConnection.closed
 })
 
 test("can't add a server to two different projects", async (t) => {
@@ -486,16 +469,15 @@ test('add server, remove server, check that it knows it got blocked', async (t) 
 test('removing a server over a slow connection still tells it that it is blocked', async (t) => {
   // Slow uploads let the client sync the server's auth cores, and re-read its
   // role, before its own auth cores reach the server
-  const manager = createManager('seed', t, {
-    makeWebsocket: (url) => delaySends(new WebSocket(url), 200),
-  })
+  const manager = createManager('seed', t)
   await manager.setDeviceInfo({ name: 'manager', deviceType: 'mobile' })
 
   const { server, serverBaseUrl } = await createLocalTestServer(t)
+  const proxy = await createTcpProxy(t, serverBaseUrl, { uploadDelayMs: 200 })
 
   const projectId = await manager.createProject({ name: 'foo' })
   const project = await manager.getProject(projectId)
-  await project.$member.addServerPeer(serverBaseUrl, {
+  await project.$member.addServerPeer(proxy.url, {
     dangerouslyAllowInsecureConnections: true,
   })
   const serverPeer = await findServerPeer(project)
@@ -649,18 +631,3 @@ test(
     )
   }
 )
-
-/**
- * @param {WebSocket} ws
- * @param {number} ms
- * @returns {WebSocket}
- */
-function delaySends(ws, ms) {
-  const send = /** @type {(...args: unknown[]) => void} */ (ws.send.bind(ws))
-  ws.send = (...args) => {
-    setTimeout(() => {
-      if (ws.readyState === ws.OPEN) send(...args)
-    }, ms)
-  }
-  return ws
-}

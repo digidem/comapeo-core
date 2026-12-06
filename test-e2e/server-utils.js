@@ -14,7 +14,7 @@ import { temporaryDirectory } from 'tempy'
 /** @import { MemberInfo } from '../src/member-api.js' */
 /** @import { State as SyncState } from '../src/sync/sync-api.js' */
 
-const USE_REMOTE_SERVER = Boolean(process.env.REMOTE_TEST_SERVER)
+export const USE_REMOTE_SERVER = Boolean(process.env.REMOTE_TEST_SERVER)
 // Set by CI, which saves each app's logs and then destroys it after the run
 const CI_FLY_APP_PREFIX = process.env.FLY_APP_PREFIX
 const FLY_APP_PREFIX = CI_FLY_APP_PREFIX ?? 'comapeo-cloud-test-local-'
