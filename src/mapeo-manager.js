@@ -218,7 +218,7 @@ export class MapeoManager extends TypedEmitter {
    * @param {boolean} [opts.defaultIsArchiveDevice] Whether the node is an archive device by default
    * @param {number} [opts.untrustedTimeout] How long to wait before disconnecting an untrusted peer
    * @param {number} [opts.__testOnlyInitialSyncTimeoutMs] Warning: Do not use! Overrides how long initial sync after joining or leaving a project may go without progress before giving up
-   * @param {(url: string) => WebSocket} [opts.makeWebsocket]
+   * @param {(url: string) => WebSocket} [opts.makeWebsocket] Deprecated: only for tests, and will be removed in the next major release. See https://github.com/digidem/comapeo-core/issues/1415
    * @param {import('hyperswarm').SwarmOpts} [opts.swarm]
    */
   constructor({
