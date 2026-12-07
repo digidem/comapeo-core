@@ -342,52 +342,6 @@ test('retrieving audio file', async (t) => {
   clock.tick(100_000)
 })
 
-test('retrieving style.json using stable url', async (t) => {
-  const clock = FakeTimers.install({ shouldAdvanceTime: true })
-  t.after(() => clock.uninstall())
-
-  const fastify = Fastify()
-
-  const fastifyController = new FastifyController({ fastify })
-
-  const { dbFolder, coreStorage } = makeManagerStorage(t)
-
-  const manager = new MapeoManager({
-    rootKey: KeyManager.generateRootKey(),
-    projectMigrationsFolder,
-    clientMigrationsFolder,
-    dbFolder,
-    coreStorage,
-    fastify,
-  })
-
-  const exceptionPromise1 = assert.rejects(async () => {
-    await manager.getMapStyleJsonUrl()
-  }, 'cannot retrieve style json url before HTTP server starts')
-
-  clock.tick(100_000)
-  await exceptionPromise1
-
-  fastifyController.start({ port: 1234 })
-
-  const styleJsonUrl = await manager.getMapStyleJsonUrl()
-
-  assert(new URL(styleJsonUrl))
-
-  const response = await fetch(styleJsonUrl)
-
-  assert.equal(response.status, 200, 'expected response')
-
-  await fastifyController.stop()
-
-  const exceptionPromise2 = assert.rejects(async () => {
-    await manager.getMapStyleJsonUrl()
-  }, 'cannot retrieve style json url after HTTP server closes')
-
-  clock.tick(100_000)
-  await exceptionPromise2
-})
-
 /**
  * @param {Parameters<typeof uFetch>} args
  */

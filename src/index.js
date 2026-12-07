@@ -4,7 +4,6 @@ import {
   MEMBER_ROLE_ID,
 } from './roles.js'
 import { kProjectReplicate } from './mapeo-project.js'
-export { plugin as CoMapeoMapsFastifyPlugin } from './fastify-plugins/maps.js'
 export { FastifyController } from './fastify-controller.js'
 export { MapeoManager } from './mapeo-manager.js'
 
