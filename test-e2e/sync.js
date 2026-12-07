@@ -26,7 +26,7 @@ import { FastifyController } from '../src/fastify-controller.js'
 import { generate } from '@mapeo/mock-data'
 import { valueOf } from '../src/utils.js'
 import pTimeout from 'p-timeout'
-import { BLOCKED_ROLE_ID, COORDINATOR_ROLE_ID } from '../src/roles.js'
+import { BLOCKED_ROLE_ID, COORDINATOR_ROLE_ID, ROLES } from '../src/roles.js'
 import { kSyncState } from '../src/sync/sync-api.js'
 import { PeerDisconnectedError } from '../src/errors.js'
 import { createHash } from 'node:crypto'
@@ -1003,6 +1003,41 @@ test('no sync capabilities === no namespaces sync apart from auth', async (t) =>
       invitorState[ns].localState,
       inviteeState[ns].localState,
       `invitor/invitee have same local state for ${ns}`
+    )
+  }
+})
+
+test('full sync completes when the only connected peer is blocked', async (t) => {
+  const [invitor] = await createManagers(1, t)
+  const blocked = createManager('blocked', t, {
+    __testOnlyInitialSyncTimeoutMs: 2_000,
+  })
+  const disconnect = connectPeers([invitor, blocked])
+  t.after(() => disconnect())
+
+  const projectId = await invitor.createProject({ name: 'Mapeo' })
+  const project = await invitor.getProject(projectId)
+  t.after(() => project.close())
+  await seedDatabases([project], { schemas: ['observation'] })
+
+  await invite({
+    invitor,
+    invitees: [blocked],
+    projectId,
+    roleId: BLOCKED_ROLE_ID,
+  })
+  const blockedProject = await blocked.getProject(projectId)
+  t.after(() => blockedProject.close())
+
+  project.$sync.start()
+  await project.$sync.waitForSync('full', { timeoutMs: 5_000 })
+
+  const state = project.$sync[kSyncState].getState()
+  for (const ns of NAMESPACES) {
+    if (ROLES[BLOCKED_ROLE_ID].sync[ns] !== 'blocked') continue
+    assert(
+      !(blocked.deviceId in state[ns].remoteStates),
+      `blocked device is left out of ${ns} sync state`
     )
   }
 })
