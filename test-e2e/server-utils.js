@@ -24,6 +24,8 @@ const REMOTE_SERVER_IMAGE =
 const FLY_CONFIG_PATH = fileURLToPath(
   new URL('./fixtures/fly.toml', import.meta.url)
 )
+// Unused by these tests, but comapeo-cloud 1.0 refuses a token under 32 characters
+const SERVER_BEARER_TOKEN = 'unused-by-these-tests-0123456789'
 const LOCAL_SERVER_IMAGE = process.env.LOCAL_SERVER_IMAGE
 
 if (USE_REMOTE_SERVER && LOCAL_SERVER_IMAGE) {
@@ -112,7 +114,7 @@ async function createRemoteTestServer(t) {
   await flyctl([
     'secrets',
     'set',
-    'SERVER_BEARER_TOKEN=ignored',
+    `SERVER_BEARER_TOKEN=${SERVER_BEARER_TOKEN}`,
     '--app',
     appName,
   ])
@@ -181,7 +183,7 @@ async function createDockerTestServer(t, image) {
     '--publish',
     '127.0.0.1::8080',
     '--env',
-    'SERVER_BEARER_TOKEN=ignored',
+    `SERVER_BEARER_TOKEN=${SERVER_BEARER_TOKEN}`,
     '--env',
     'SERVER_NAME=test server',
     image,
@@ -246,7 +248,7 @@ export async function createLocalTestServer(t) {
     dbFolder,
     coreStorage,
     serverName: 'test server',
-    serverBearerToken: 'ignored',
+    serverBearerToken: SERVER_BEARER_TOKEN,
   }
   // From 1.0, @comapeo/cloud runs on Fastify 5 and creates its own instance.
   // Drop the fallback once the devDependency is on 1.0 or later.
