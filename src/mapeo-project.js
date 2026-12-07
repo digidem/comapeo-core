@@ -28,6 +28,7 @@ import {
   iconTable,
   translationTable,
   remoteDetectionAlertTable,
+  todoTable,
 } from './schema/project.js'
 import {
   CoreOwnership,
@@ -257,6 +258,7 @@ export class MapeoProject extends ReadyResource {
       iconTable,
       translationTable,
       remoteDetectionAlertTable,
+      todoTable,
     ]
 
     ///////// 2. Wipe data if we need to re-index
@@ -363,6 +365,12 @@ export class MapeoProject extends ReadyResource {
       remoteDetectionAlert: new DataType({
         dataStore: this.#dataStores.data,
         table: remoteDetectionAlertTable,
+        db,
+        getDeviceIdForVersionId,
+      }),
+      todo: new DataType({
+        dataStore: this.#dataStores.data,
+        table: todoTable,
         db,
         getDeviceIdForVersionId,
       }),
@@ -736,6 +744,11 @@ export class MapeoProject extends ReadyResource {
       return createProjectLeftMock(this.#dataTypes.remoteDetectionAlert)
     }
     return this.#dataTypes.remoteDetectionAlert
+  }
+
+  get todo() {
+    if (this.#hasLeft) return createProjectLeftMock(this.#dataTypes.todo)
+    return this.#dataTypes.todo
   }
 
   get $blobs() {

@@ -19,7 +19,7 @@ export const DATA_NAMESPACES = NAMESPACES.filter(
 )
 
 export const NAMESPACE_SCHEMAS = /** @type {const} */ ({
-  data: ['observation', 'track', 'remoteDetectionAlert'],
+  data: ['observation', 'track', 'remoteDetectionAlert', 'todo'],
   config: [
     'translation',
     'preset',

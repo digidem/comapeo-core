@@ -20,6 +20,7 @@ import {
   Icon,
   Translation,
   RemoteDetectionAlert,
+  Todo,
   ObservationValue,
   TrackValue,
   PresetValue,
@@ -30,6 +31,7 @@ import {
   IconValue,
   TranslationValue,
   RemoteDetectionAlertValue,
+  TodoValue,
   ProjectSettings,
   ProjectSettingsValue,
   decode,
@@ -47,6 +49,7 @@ import type {
   iconTable,
   translationTable,
   remoteDetectionAlertTable,
+  todoTable,
 } from './schema/project.js'
 import type { projectSettingsTable } from './schema/client.js'
 import type BigSparseArray from 'big-sparse-array'
@@ -220,6 +223,14 @@ export type RemoteDetectionAlertDataType = DataType<
   'remoteDetectionAlert',
   RemoteDetectionAlert,
   RemoteDetectionAlertValue
+>
+
+export type TodoDataType = DataType<
+  DataStore<'data'>,
+  typeof todoTable,
+  'todo',
+  Todo,
+  TodoValue
 >
 
 export type PresetDataType = DataType<

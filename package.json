@@ -180,7 +180,7 @@
   "dependencies": {
     "@comapeo/crypto": "2.0.0",
     "@comapeo/fallback-smp": "^1.0.0",
-    "@comapeo/schema": "2.3.0",
+    "@comapeo/schema": "github:ErikSin/comapeo-schema#todo-type",
     "@digidem/types": "^2.3.0",
     "@fastify/error": "^3.4.1",
     "@fastify/type-provider-typebox": "^4.1.0",
