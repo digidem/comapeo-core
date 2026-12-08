@@ -3,7 +3,13 @@ import assert from 'node:assert/strict'
 import { randomBytes, createHash } from 'crypto'
 import { KeyManager } from '@comapeo/crypto'
 import RAM from 'random-access-memory'
-import { createManager } from './utils.js'
+import { setTimeout as delay } from 'node:timers/promises'
+import {
+  createManager,
+  createManagers,
+  isListening,
+  waitForPeers,
+} from './utils.js'
 import { MapeoProject } from '../src/mapeo-project.js'
 import { defaultConfigPath } from '../test/helpers/default-config.js'
 import { hashObject } from '../src/utils.js'
@@ -390,17 +396,53 @@ test('Consistent storage folders', async (t) => {
   )
 })
 
-test('Reusing port after start/stop of discovery', async (t) => {
+test('allowConnections() listens on the same port after closeConnections()', async (t) => {
   const manager = createManager('test', t)
 
-  t.after(() => manager.stopLocalPeerDiscoveryServer())
+  t.after(() => manager.closeConnections())
+
+  const allowed = await manager.allowConnections()
+  assert.deepEqual(await manager.allowConnections(), allowed, 'can be repeated')
+
+  await manager.closeConnections()
+  await manager.closeConnections()
+
+  assert.deepEqual(await manager.allowConnections(), allowed, 'Port got reused')
+})
+
+test('connectLocalPeer() does nothing while connections are closed', async (t) => {
+  const managers = await createManagers(2, t)
+  const [dialler, listener] = managers
+  t.after(() =>
+    Promise.all(managers.map((m) => m.closeConnections({ graceMs: 0 })))
+  )
+  const { name, port } = await listener.allowConnections()
+  const peer = { address: '127.0.0.1', name, port }
+
+  await dialler.allowConnections()
+  await dialler.closeConnections()
+  dialler.connectLocalPeer(peer)
+  await delay(500)
+  assert.deepEqual(await listener.listLocalPeers(), [], 'did not connect')
+
+  await dialler.allowConnections()
+  dialler.connectLocalPeer(peer)
+  await waitForPeers(managers)
+})
+
+test('deprecated names for allowConnections() and closeConnections()', async (t) => {
+  const manager = createManager('test', t)
+  t.after(() => manager.closeConnections())
 
   const { port } = await manager.startLocalPeerDiscoveryServer()
+  assert(await isListening(port), 'startLocalPeerDiscoveryServer() listens')
+  await manager.stopLocalPeerDiscoveryServer()
+  assert(!(await isListening(port)), 'stopLocalPeerDiscoveryServer() closes')
 
-  await manager.stopLocalPeerDiscoveryServer({ force: true })
-
-  const { port: newPort } = await manager.startLocalPeerDiscoveryServer()
-  assert.equal(newPort, port, 'Port got reused')
+  assert.equal(manager.onForegrounded(), undefined)
+  while (!(await isListening(port))) await delay(20)
+  assert.equal(manager.onBackgrounded(), undefined)
+  while (await isListening(port)) await delay(20)
 })
 
 /**

@@ -391,6 +391,42 @@ test('invite over internet auto-denies a peer that is already a member', async (
   )
 })
 
+test('invite over internet is refused while connections are closed, and works once they are allowed again', async (t) => {
+  const managers = await createManagers(2, t, 'device_type_unspecified', {
+    useTestnet: true,
+  })
+  const [invitor, invitee] = managers
+  t.after(() =>
+    Promise.all(managers.map((m) => m.closeConnections({ graceMs: 0 })))
+  )
+
+  const projectId = await invitor.createProject({ name: 'Mapeo' })
+  const project = await invitor.getProject(projectId)
+  const url = await project.$member.createInviteLink({
+    roleId: MEMBER_ROLE_ID,
+  })
+  const { inviteIdString: inviteId } = parseInviteURL(url)
+  await invitor.closeConnections()
+  await invitor.allowConnections()
+
+  await invitee.closeConnections()
+  const onJoinComplete = awaitJoinComplete(invitee.inviteLinks, inviteId)
+  invitee.inviteLinks.createJoinRequest(url)
+  await assert.rejects(
+    onJoinComplete,
+    (err) => err instanceof InviteConnectionError && !err.cause,
+    'an invitee that has closed connections does not connect'
+  )
+
+  await invitee.allowConnections()
+  const onInviteRedeemAttempt = pEvent(invitor, 'invite-link-join-request', {
+    rejectionEvents: ['invite-link-join-request-error'],
+    timeout: 10_000,
+  })
+  invitee.inviteLinks.createJoinRequest(url)
+  await onInviteRedeemAttempt
+})
+
 test('invite over internet errors if invitor deviceID is invalid', async (t) => {
   const managers = await createManagers(2, t, 'device_type_unspecified', {
     useTestnet: true,

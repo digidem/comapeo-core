@@ -44,8 +44,8 @@ test('peer discovery - discovery and sharing of data', async (t) => {
 
   t.after(() =>
     Promise.all([
-      localDiscovery1.stop({ force: true }),
-      localDiscovery2.stop({ force: true }),
+      stopDiscovery(localDiscovery1),
+      stopDiscovery(localDiscovery2),
     ])
   )
   const [server1, server2] = await Promise.all([
@@ -89,7 +89,7 @@ test('deduplicate incoming connections', async () => {
     localConnections.values().next().value.handshakeHash,
     remoteConnections.values().next().value.handshakeHash
   )
-  await discovery.stop({ force: true })
+  await stopDiscovery(discovery)
 })
 
 test(`peer discovery of 30 peers with random connection times`, async (t) => {
@@ -320,7 +320,7 @@ async function testMultiple(t, { period, nPeers = 20 }) {
   const servers = await Promise.all(
     peers.map(async (peer) => {
       const result = await peer.start()
-      t.after(() => peer.stop({ force: true }))
+      t.after(() => stopDiscovery(peer))
       return result
     })
   )
