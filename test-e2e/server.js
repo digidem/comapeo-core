@@ -732,7 +732,6 @@ test('stopping sync disconnects a server on a dead link 30 s after the last prog
 test('servers are not connected to while connections are closed, and are once they are allowed if data sync is on', async (t) => {
   const { manager, project, serverDeviceId, websockets } =
     await createRelayedManagerWithServer(t)
-  t.after(() => manager.closeConnections({ graceMs: 0 }))
 
   await manager.closeConnections()
   project.$sync.connectServers()
@@ -787,7 +786,6 @@ test('a project created while connections are being allowed again connects to se
 test('closeConnections() finishes uploading to a server, then disconnects, and allowConnections() connects again', async (t) => {
   const context = await createRelayedManagerWithServer(t)
   const { manager, project, serverDeviceId, relay, websockets } = context
-  t.after(() => manager.closeConnections({ graceMs: 0 }))
   await seedProjectBlobs(project, t, { photoCount: 20, audioCount: 0 })
   const seen = trackServerSyncState(project, serverDeviceId)
   await startSyncAndHoldMidUpload(context)

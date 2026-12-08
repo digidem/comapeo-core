@@ -399,8 +399,6 @@ test('Consistent storage folders', async (t) => {
 test('allowConnections() listens on the same port after closeConnections()', async (t) => {
   const manager = createManager('test', t)
 
-  t.after(() => manager.closeConnections())
-
   const allowed = await manager.allowConnections()
   assert.deepEqual(await manager.allowConnections(), allowed, 'can be repeated')
 
@@ -413,9 +411,6 @@ test('allowConnections() listens on the same port after closeConnections()', asy
 test('connectLocalPeer() does nothing while connections are closed', async (t) => {
   const managers = await createManagers(2, t)
   const [dialler, listener] = managers
-  t.after(() =>
-    Promise.all(managers.map((m) => m.closeConnections({ graceMs: 0 })))
-  )
   const { name, port } = await listener.allowConnections()
   const peer = { address: '127.0.0.1', name, port }
 
@@ -432,8 +427,6 @@ test('connectLocalPeer() does nothing while connections are closed', async (t) =
 
 test('deprecated names for allowConnections() and closeConnections()', async (t) => {
   const manager = createManager('test', t)
-  t.after(() => manager.closeConnections())
-
   const { port } = await manager.startLocalPeerDiscoveryServer()
   assert(await isListening(port), 'startLocalPeerDiscoveryServer() listens')
   await manager.stopLocalPeerDiscoveryServer()
