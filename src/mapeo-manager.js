@@ -1213,7 +1213,7 @@ export class MapeoManager extends TypedEmitter {
     for (const project of this.#activeProjects.values()) {
       project.$sync[kSetConnectionsClosing](false)
     }
-    const listening = await this.#localDiscovery.start()
+    const listening = await this.#localDiscovery.startListening()
     try {
       const inviteLinks = await this.#inviteLinkStore.getAll()
       if (inviteLinks.length > 0 && !this.#connectionsClosing) {
