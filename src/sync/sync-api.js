@@ -419,7 +419,8 @@ export class SyncApi extends TypedEmitter {
    * finished, or after 30 seconds without progress. If data sync is on, or
    * {@link start} is called while it is open, it stays open until data sync
    * has stopped. Does nothing for a server that is already connected, or
-   * while the app is backgrounded.
+   * while the app is backgrounded. A connection that drops is not connected
+   * again until the next call.
    *
    * @returns {void}
    */
