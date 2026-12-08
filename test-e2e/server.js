@@ -920,6 +920,18 @@ test('connecting again while a server connection is closing keeps track of the n
   })
 })
 
+test('closing a project closes its server connections', async (t) => {
+  const { project, serverDeviceId, websockets } =
+    await createRelayedManagerWithServer(t)
+  project.$sync.start()
+  await waitForServerSyncState(project, serverDeviceId, () => true)
+
+  await project.close()
+  await waitFor(() => websockets[0].readyState === WebSocket.CLOSED, {
+    message: 'the server connection to close',
+  })
+})
+
 test('disconnectServers() does nothing', async (t) => {
   const { project, serverDeviceId, websockets } =
     await createRelayedManagerWithServer(t)
