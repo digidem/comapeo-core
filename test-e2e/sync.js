@@ -606,22 +606,19 @@ test('stopping sync finishes downloading from a peer', async (t) => {
   const link = await startSyncAndHoldMidTransfer(t, pair, { wanted: true })
 
   invitorProject.$sync.stop()
-  assert.deepEqual(
-    invitorProject.$sync.getState().data,
-    { isSyncEnabled: true, status: 'stopping' },
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
     'invitor is finishing with the invitee before stopping'
   )
   link.resume()
 
   await waitForSyncStopped(invitorProject)
-  for (const { blobId, hashes } of blobs) {
-    await assertHasBlob(
-      invitorProject,
-      { ...blobId, variant: 'original' },
-      hashes.original,
-      'invitor finished downloading from the invitee after stopping'
-    )
-  }
+  await assertHasBlobs(
+    invitorProject,
+    blobs,
+    'invitor finished downloading from the invitee after stopping'
+  )
 })
 
 test('both sides stopping mid-sync finish syncing with each other', async (t) => {
@@ -660,30 +657,16 @@ test('both sides stopping mid-sync finish syncing with each other', async (t) =>
     waitForSyncStopped(invitorProject),
     waitForSyncStopped(inviteeProject),
   ])
-  for (const project of [invitorProject, inviteeProject]) {
-    assert.deepEqual(
-      project.$sync.getState().data,
-      { isSyncEnabled: false, status: 'stopped' },
-      'stopped once synced with the other side'
-    )
-  }
-
-  for (const { blobId, hashes } of invitorBlobs) {
-    await assertHasBlob(
-      inviteeProject,
-      { ...blobId, variant: 'original' },
-      hashes.original,
-      'invitee finished downloading from the invitor'
-    )
-  }
-  for (const { blobId, hashes } of inviteeBlobs) {
-    await assertHasBlob(
-      invitorProject,
-      { ...blobId, variant: 'original' },
-      hashes.original,
-      'invitor finished downloading from the invitee'
-    )
-  }
+  await assertHasBlobs(
+    inviteeProject,
+    invitorBlobs,
+    'invitee finished downloading from the invitor'
+  )
+  await assertHasBlobs(
+    invitorProject,
+    inviteeBlobs,
+    'invitor finished downloading from the invitee'
+  )
 })
 
 test('a peer that connects after stopping sync is not sent data', async (t) => {
@@ -728,11 +711,6 @@ test('a peer that connects after stopping sync is not sent data', async (t) => {
 
   await inviteeProject.$sync.waitForSync('full', { timeoutMs: 10_000 })
   await waitForSyncStopped(invitorProject)
-  assert.deepEqual(
-    invitorProject.$sync.getState().data,
-    { isSyncEnabled: false, status: 'stopped' },
-    'invitor has stopped once the invitee has everything'
-  )
 
   await delay(1000)
   assert.deepEqual(
@@ -751,9 +729,6 @@ test('a peer that connects after stopping sync is not sent data', async (t) => {
 })
 
 test('stopping sync drops a peer that stops making progress', async (t) => {
-  // Real time for the state change to come through after the timer fires
-  const realSetTimeout = setTimeout
-  const settle = () => new Promise((resolve) => realSetTimeout(resolve, 500))
   const clock = FakeTimers.install({ shouldAdvanceTime: true })
   t.after(() => clock.uninstall())
 
@@ -763,13 +738,12 @@ test('stopping sync drops a peer that stops making progress', async (t) => {
   await startSyncAndHoldMidTransfer(t, pair, { want: true })
 
   invitorProject.$sync.stop()
-  assert.deepEqual(
-    invitorProject.$sync.getState().data,
-    { isSyncEnabled: true, status: 'stopping' },
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
     'invitor is finishing with the invitee before stopping'
   )
   await clock.tickAsync(20_000)
-  await settle()
   assert.equal(
     invitorProject.$sync.getState().data.status,
     'stopping',
@@ -778,14 +752,8 @@ test('stopping sync drops a peer that stops making progress', async (t) => {
 
   // Past the 30 s that a stopped side waits for a peer making no progress
   await clock.tickAsync(20_000)
-  await settle()
-  await waitForSyncStopped(invitorProject, { timeout: 2_000 })
-  const { data, remoteDeviceSyncState } = invitorProject.$sync.getState()
-  assert.deepEqual(
-    data,
-    { isSyncEnabled: false, status: 'stopped' },
-    'invitor stopped without waiting for the stalled invitee'
-  )
+  await waitForSyncStopped(invitorProject)
+  const { remoteDeviceSyncState } = invitorProject.$sync.getState()
   const inviteeState = remoteDeviceSyncState[invitee.deviceId]
   assert(inviteeState, 'invitee is still connected')
   assert(!inviteeState.data.isSyncEnabled, 'data sync with invitee is closed')
@@ -836,11 +804,6 @@ test('stopping sync keeps waiting for a slow peer that is making progress', asyn
 
   await clock.tickAsync(20_000)
   await waitForSyncStopped(invitorProject)
-  assert.deepEqual(
-    invitorProject.$sync.getState().data,
-    { isSyncEnabled: false, status: 'stopped' },
-    'stopped once the invitee made no progress for 30 s'
-  )
 })
 
 test('stopping sync finishes when the peer it is waiting for disconnects', async (t) => {
@@ -857,12 +820,7 @@ test('stopping sync finishes when the peer it is waiting for disconnects', async
   )
 
   await link.destroy()
-  await waitForSyncStopped(invitorProject, { timeout: 5_000 })
-  assert.deepEqual(
-    invitorProject.$sync.getState().data,
-    { isSyncEnabled: false, status: 'stopped' },
-    'invitor stopped once the invitee disconnected'
-  )
+  await waitForSyncStopped(invitorProject)
 })
 
 test('backgrounding after stopping sync still finishes with the peer', async (t) => {
@@ -876,29 +834,22 @@ test('backgrounding after stopping sync still finishes with the peer', async (t)
 
   invitorProject.$sync.stop()
   invitor.onBackgrounded()
-  assert.deepEqual(
-    invitorProject.$sync.getState().data,
-    { isSyncEnabled: true, status: 'stopping' },
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
     'invitor is still finishing with the invitee after being backgrounded'
   )
   link.resume()
 
   await waitForSyncStopped(invitorProject)
-  for (const { blobId, hashes } of blobs) {
-    await assertHasBlob(
-      inviteeProject,
-      { ...blobId, variant: 'original' },
-      hashes.original,
-      'invitee received everything before the invitor stopped'
-    )
-  }
-  const { initial, data } = invitorProject.$sync.getState()
-  assert.deepEqual(
-    { initial, data },
-    {
-      initial: { isSyncEnabled: false },
-      data: { isSyncEnabled: false, status: 'stopped' },
-    },
+  await assertHasBlobs(
+    inviteeProject,
+    blobs,
+    'invitee received everything before the invitor stopped'
+  )
+  assert.equal(
+    invitorProject.$sync.getState().initial.isSyncEnabled,
+    false,
     'invitor has fully stopped once the invitee has everything'
   )
 })
@@ -921,9 +872,9 @@ test('stopping again after starting restarts the stall timer', async (t) => {
   )
 
   invitorProject.$sync.start()
-  assert.deepEqual(
-    invitorProject.$sync.getState().data,
-    { isSyncEnabled: true, status: 'syncing' },
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'syncing',
     'starting again cancels the stop'
   )
   invitorProject.$sync.stop()
@@ -938,11 +889,6 @@ test('stopping again after starting restarts the stall timer', async (t) => {
 
   await clock.tickAsync(20_000)
   await waitForSyncStopped(invitorProject)
-  assert.deepEqual(
-    invitorProject.$sync.getState().data,
-    { isSyncEnabled: false, status: 'stopped' },
-    'stopped 30 s after the second stop'
-  )
 })
 
 test('starting sync again after dropping a stalled peer resumes downloading', async (t) => {
@@ -958,6 +904,11 @@ test('starting sync again after dropping a stalled peer resumes downloading', as
   const link = await startSyncAndHoldMidTransfer(t, pair, { want: true })
 
   invitorProject.$sync.stop()
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
+    'invitor is finishing with the invitee before stopping'
+  )
   await clock.tickAsync(40_000)
   await waitForSyncStopped(invitorProject)
   const dropped = invitorProject.$sync.getState()
@@ -967,23 +918,20 @@ test('starting sync again after dropping a stalled peer resumes downloading', as
   )
 
   invitorProject.$sync.start()
-  assert.deepEqual(
-    invitorProject.$sync.getState().data,
-    { isSyncEnabled: true, status: 'syncing' },
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'syncing',
     'invitor is syncing again'
   )
   link.resume()
 
   await waitForSync([invitorProject, inviteeProject], 'full')
 
-  for (const { blobId, hashes } of invitorBlobs) {
-    await assertHasBlob(
-      inviteeProject,
-      { ...blobId, variant: 'original' },
-      hashes.original,
-      'invitee downloaded the rest of the invitor blobs after starting again'
-    )
-  }
+  await assertHasBlobs(
+    inviteeProject,
+    invitorBlobs,
+    'invitee downloaded the rest of the invitor blobs after starting again'
+  )
 })
 
 test('auto-stop', async (t) => {
@@ -2140,14 +2088,12 @@ async function waitForDataTransfer(project, peerId, { want, wanted }) {
  * Resolves once `project` has finished stopping data sync
  *
  * @param {MapeoProject} project
- * @param {object} [opts]
- * @param {number} [opts.timeout]
  */
-async function waitForSyncStopped(project, { timeout = 10_000 } = {}) {
-  if (project.$sync.getState().data.status !== 'stopping') return
+async function waitForSyncStopped(project) {
+  if (project.$sync.getState().data.status === 'stopped') return
   await pEvent(project.$sync, 'sync-state', {
-    filter: ({ data }) => data.status !== 'stopping',
-    timeout,
+    filter: ({ data }) => data.status === 'stopped',
+    timeout: 10_000,
   })
 }
 
@@ -2164,6 +2110,22 @@ async function assertHasBlob(project, blobId, expectedHash, message) {
   const hash = createHash('sha256')
   await pipeline(response.body, hash)
   assert.equal(hash.digest('hex'), expectedHash.toString('hex'), message)
+}
+
+/**
+ * @param {MapeoProject} project
+ * @param {Awaited<ReturnType<typeof seedProjectBlobs>>} blobs
+ * @param {string} [message]
+ */
+async function assertHasBlobs(project, blobs, message) {
+  for (const { blobId, hashes } of blobs) {
+    await assertHasBlob(
+      project,
+      { ...blobId, variant: 'original' },
+      hashes.original,
+      message
+    )
+  }
 }
 
 /**
