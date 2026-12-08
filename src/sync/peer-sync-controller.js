@@ -83,7 +83,7 @@ export class PeerSyncController {
   }
 
   /** Whether any data namespace is replicating with this peer */
-  get isDataSyncEnabled() {
+  get isReplicatingData() {
     return DATA_NAMESPACES.some((ns) => this.#enabledNamespaces.has(ns))
   }
 

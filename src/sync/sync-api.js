@@ -313,7 +313,7 @@ export class SyncApi extends TypedEmitter {
   #updateFinishing(psc, namespaceSyncState) {
     if (
       this.#wantsToSyncData ||
-      !psc.isDataSyncEnabled ||
+      !psc.isReplicatingData ||
       isPeerFinished(namespaceSyncState, psc, DATA_NAMESPACES)
     ) {
       this.#stopFinishing(psc)
@@ -325,8 +325,7 @@ export class SyncApi extends TypedEmitter {
     clearTimeout(finishing?.stallTimer)
     const stallTimer = setTimeout(() => {
       this.#l.log('No data sync progress with %S, stopping', psc.peerId)
-      this.#finishing.delete(psc)
-      // Closes its data namespaces, so the update does not hold it open again
+      // Closes its data namespaces, so the update releases it
       psc.setSyncEnabledState('presync')
       this.#updateState()
     }, FINISHING_STALL_TIMEOUT_MS)
