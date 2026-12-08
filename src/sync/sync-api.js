@@ -2,13 +2,13 @@ import { TypedEmitter } from 'tiny-typed-emitter'
 import WebSocket from 'ws'
 import { SyncState } from './sync-state.js'
 import { PeerSyncController } from './peer-sync-controller.js'
+import { isSynced, isSyncedWithPeer } from './sync-rules.js'
 import { Logger } from '../logger.js'
 import {
   DATA_NAMESPACES,
   NAMESPACES,
   PRESYNC_NAMESPACES,
 } from '../constants.js'
-import { getOwn } from '../lib/get-own.js'
 import { wsCoreReplicator } from '../lib/ws-core-replicator.js'
 import { NO_ROLE_ID } from '../roles.js'
 import {
@@ -753,27 +753,6 @@ function assertAutostopDataSyncAfterIsValid(ms) {
 }
 
 /**
- * Is the sync state "synced", e.g. is there nothing left to sync
- *
- * @param {import('./sync-state.js').State} state
- * @param {SyncType} type
- * @param {Map<import('protomux'), PeerSyncController>} peerSyncControllers
- */
-function isSynced(state, type, peerSyncControllers) {
-  const namespaces = type === 'initial' ? PRESYNC_NAMESPACES : NAMESPACES
-  for (const ns of namespaces) {
-    if (state[ns].dataToSync) return false
-    for (const psc of peerSyncControllers.values()) {
-      const { peerId } = psc
-      if (psc.syncCapability[ns] === 'blocked') continue
-      if (!(peerId in state[ns].remoteStates)) return false
-      if (state[ns].remoteStates[peerId].status === 'starting') return false
-    }
-  }
-  return true
-}
-
-/**
  * Check if there are any remote states present
  * Use this to see if we're lacking any peers to sync with
  * @param {import('./sync-state.js').State} state
@@ -784,32 +763,6 @@ function hasRemoteStates(state) {
     if (Object.keys(remoteStates).length) return true
   }
   return false
-}
-
-/**
- * @param {import('./sync-state.js').State} state
- * @param {string} peerId
- * @param {ReadonlyArray<Namespace>} namespaces
- */
-function isSyncedWithPeer(state, peerId, namespaces) {
-  for (const ns of namespaces) {
-    const remoteDeviceSyncState = getOwn(state[ns].remoteStates, peerId)
-    if (!remoteDeviceSyncState) return false
-
-    switch (remoteDeviceSyncState.status) {
-      case 'starting':
-        return false
-      case 'started':
-      case 'stopped': {
-        const { want, wanted } = remoteDeviceSyncState
-        if (want || wanted) return false
-        break
-      }
-      default:
-        throw new ExhaustivenessError({ value: remoteDeviceSyncState.status })
-    }
-  }
-  return true
 }
 
 /**
