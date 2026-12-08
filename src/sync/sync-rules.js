@@ -113,15 +113,29 @@ export function isSyncedWithPeer(state, { peerId }, namespaces) {
  *
  * Namespaces the peer is blocked in are skipped.
  *
+ * With `requireOpen`, a namespace that is not replicating with the peer is
+ * not finished. Used before closing a server connection, which must not be
+ * closed in the time before its namespaces have opened.
+ *
  * @param {State} state
  * @param {Pick<PeerSyncController, 'peerId' | 'syncCapability'>} peer
  * @param {ReadonlyArray<Namespace>} namespaces
+ * @param {object} [opts]
+ * @param {boolean} [opts.requireOpen]
  */
-export function isPeerFinished(state, { peerId, syncCapability }, namespaces) {
+export function isPeerFinished(
+  state,
+  { peerId, syncCapability },
+  namespaces,
+  { requireOpen = false } = {}
+) {
   for (const ns of namespaces) {
     if (syncCapability[ns] === 'blocked') continue
     const remoteState = getOwn(state[ns].remoteStates, peerId)
-    if (!remoteState || remoteState.status === 'stopped') continue
+    if (!remoteState || remoteState.status === 'stopped') {
+      if (requireOpen) return false
+      continue
+    }
     if (remoteState.status === 'starting') return false
     if (remoteState.want || remoteState.wanted) return false
   }
