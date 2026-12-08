@@ -277,6 +277,29 @@ test("fails if first request succeeds but sync doesn't", async (t) => {
   )
 })
 
+test('a server does not connect to itself when it starts sync', async (t) => {
+  /** @type {string[]} */ const dialled = []
+  const manager = createManager('server', t, {
+    makeWebsocket(url) {
+      dialled.push(url)
+      return new WebSocket(url)
+    },
+  })
+  await manager.setDeviceInfo({
+    name: 'server',
+    deviceType: 'selfHostedServer',
+    selfHostedServerDetails: { baseUrl: 'https://comapeo.example/' },
+  })
+  const project = await manager.getProject(await manager.createProject())
+  const [self] = await project.$member.getMany()
+  assert.equal(self.deviceType, 'selfHostedServer', 'test setup')
+
+  project.$sync.start()
+  project.$sync.connectServers()
+  await delay(200)
+  assert.deepEqual(dialled, [])
+})
+
 test('adding a server peer', async (t) => {
   const manager = createManager('device0', t)
   await manager.setDeviceInfo({ name: 'device0', deviceType: 'mobile' })

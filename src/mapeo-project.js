@@ -522,7 +522,9 @@ export class MapeoProject extends ReadyResource {
         for (const member of members) {
           if (
             member.deviceType === 'selfHostedServer' &&
-            member.selfHostedServerDetails
+            member.selfHostedServerDetails &&
+            // A server is a member of its own projects
+            member.deviceId !== this.#deviceId
           ) {
             const { baseUrl } = member.selfHostedServerDetails
             serverWebsocketUrls.push(
