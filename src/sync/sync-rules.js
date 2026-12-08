@@ -1,3 +1,4 @@
+import { DATA_NAMESPACES } from '../constants.js'
 import { ExhaustivenessError } from '../errors.js'
 import { getOwn } from '../lib/get-own.js'
 
@@ -50,7 +51,8 @@ export function getSyncEnabledState({
 /**
  * Nothing left to sync with the connected peers: no local dataToSync, and
  * every peer has a remote state past "starting" in each namespace it is not
- * blocked in. Ignores want/wanted. Used by waitForSync and autostop.
+ * blocked in. Ignores want/wanted. Used by waitForSync and
+ * {@link getSyncEnabledState}.
  *
  * @param {State} state
  * @param {Iterable<Pick<PeerSyncController, 'peerId' | 'syncCapability'>>} peers
@@ -124,4 +126,23 @@ export function isPeerFinished(state, { peerId, syncCapability }, namespaces) {
     if (remoteState.want || remoteState.wanted) return false
   }
   return true
+}
+
+/**
+ * Changes whenever data moves or is added: our have, or any peer's want or
+ * wanted, in the data namespaces. Data sync stops after this has not changed
+ * for `stopAfterIdleMs`. A peer disconnecting changes it too.
+ *
+ * @param {State} state
+ * @returns {string}
+ */
+export function getDataSyncActivity(state) {
+  return JSON.stringify(
+    DATA_NAMESPACES.map((ns) => [
+      state[ns].localState.have,
+      Object.entries(state[ns].remoteStates).map(
+        ([peerId, { want, wanted }]) => [peerId, want, wanted]
+      ),
+    ])
+  )
 }
