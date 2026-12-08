@@ -76,7 +76,7 @@ export class LocalDiscovery extends TypedEmitter {
    *
    * @returns {Promise<{ name: string, port: number }>}
    */
-  start() {
+  startListening() {
     return this.#queue(async () => {
       if (!this.#server.listening) await this.#listen()
       return { name: this.#name, port: this.#port }
@@ -281,9 +281,7 @@ export class LocalDiscovery extends TypedEmitter {
       }
     }
 
-    // Bail if the server has already stopped by this point. This should be
-    // rare but can happen during connection swaps if the new connection is
-    // "promoted" after the server's doors have already been closed.
+    // A connection that finishes its handshake after stopListening() is refused
     if (!this.#server.listening) {
       this.#log('server stopped, destroying connection %h', remotePublicKey)
       conn.destroy()

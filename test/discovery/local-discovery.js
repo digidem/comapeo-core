@@ -7,7 +7,7 @@ import { KeyManager } from '@comapeo/crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import pDefer from 'p-defer'
 import { once } from 'node:events'
-import { getErrorCode } from '../../src/errors.js'
+import { isListening } from '../helpers/is-listening.js'
 import { keyToPublicId } from '@comapeo/crypto'
 import {
   ERR_DUPLICATE,
@@ -49,8 +49,8 @@ test('peer discovery - discovery and sharing of data', async (t) => {
     ])
   )
   const [server1, server2] = await Promise.all([
-    localDiscovery1.start(),
-    localDiscovery2.start(),
+    localDiscovery1.startListening(),
+    localDiscovery2.startListening(),
   ])
 
   localDiscovery1.connectPeer({ address: '127.0.0.1', ...server2 })
@@ -66,7 +66,7 @@ test('deduplicate incoming connections', async () => {
   const localKp = new KeyManager(randomBytes(16)).getIdentityKeypair()
   const remoteKp = new KeyManager(randomBytes(16)).getIdentityKeypair()
   const discovery = new LocalDiscovery({ identityKeypair: localKp })
-  const { port } = await discovery.start()
+  const { port } = await discovery.startListening()
 
   discovery.on('connection', (conn) => {
     conn.on('error', handleConnectionError)
@@ -100,14 +100,14 @@ test(`peer discovery of 30 peers connected at the same time`, async (t) => {
   await testMultiple(t, { period: 0, nPeers: 30 })
 })
 
-test('stopListening() frees the port at once, and start() listens on it again', async (t) => {
+test('stopListening() frees the port at once, and startListening() listens on it again', async (t) => {
   const discovery = await startDiscovery(t)
-  const { name, port } = await discovery.start()
+  const { name, port } = await discovery.startListening()
 
   await discovery.stopListening()
-  assert.equal(await tcpConnect(port), 'ECONNREFUSED')
+  assert(!(await isListening(port)))
 
-  assert.deepEqual(await discovery.start(), { name, port })
+  assert.deepEqual(await discovery.startListening(), { name, port })
   const connected = once(discovery, 'connection')
   const conn = await noiseConnect(port, '127.0.0.1', randomKeypair())
   conn.on('error', handleConnectionError)
@@ -116,10 +116,10 @@ test('stopListening() frees the port at once, and start() listens on it again', 
   conn.destroy()
 })
 
-test('open connections survive stopListening() and start()', async (t) => {
+test('open connections survive stopListening() and startListening()', async (t) => {
   const discovery1 = await startDiscovery(t)
   const discovery2 = await startDiscovery(t)
-  const server2 = await discovery2.start()
+  const server2 = await discovery2.startListening()
 
   const conns = Promise.all([
     once(discovery1, 'connection'),
@@ -131,18 +131,18 @@ test('open connections survive stopListening() and start()', async (t) => {
   incoming.on('error', handleConnectionError)
 
   await discovery2.stopListening()
-  assert.equal(await tcpConnect(server2.port), 'ECONNREFUSED')
+  assert(!(await isListening(server2.port)))
   assert.deepEqual([...discovery2.connections], [incoming])
   await assertDataFlows(outgoing, incoming, 'while not listening')
 
-  await discovery2.start()
+  await discovery2.startListening()
   await assertDataFlows(incoming, outgoing, 'after listening again')
   assert(!incoming.destroyed && !outgoing.destroyed)
 })
 
 test('a connection still handshaking when stopListening() is called is refused', async (t) => {
   const discovery = await startDiscovery(t)
-  const { port } = await discovery.start()
+  const { port } = await discovery.startListening()
   let connections = 0
   discovery.on('connection', () => connections++)
 
@@ -160,9 +160,9 @@ test('a connection still handshaking when stopListening() is called is refused',
   assert.equal(connections, 0)
 })
 
-test('start() falls back to a random port if the old one was taken', async (t) => {
+test('startListening() falls back to a random port if the old one was taken', async (t) => {
   const discovery = await startDiscovery(t)
-  const { name, port } = await discovery.start()
+  const { name, port } = await discovery.startListening()
 
   await discovery.stopListening()
   const blocker = net.createServer()
@@ -170,53 +170,53 @@ test('start() falls back to a random port if the old one was taken', async (t) =
   await once(blocker, 'listening')
   t.after(() => blocker.close())
 
-  const restarted = await discovery.start()
+  const restarted = await discovery.startListening()
   assert.equal(restarted.name, name)
   assert.notEqual(restarted.port, port)
-  assert.equal(await tcpConnect(restarted.port), 'connected')
-  assert.deepEqual(await discovery.start(), restarted)
+  assert(await isListening(restarted.port))
+  assert.deepEqual(await discovery.startListening(), restarted)
 })
 
-test('start() and stopListening() can be repeated, and the last call wins', async (t) => {
+test('startListening() and stopListening() can be repeated, and the last call wins', async (t) => {
   const discovery = await startDiscovery(t)
-  const started = await discovery.start()
+  const started = await discovery.startListening()
 
   await Promise.all([discovery.stopListening(), discovery.stopListening()])
   await discovery.stopListening()
-  assert.equal(await tcpConnect(started.port), 'ECONNREFUSED')
+  assert(!(await isListening(started.port)))
 
-  assert.deepEqual(await Promise.all([discovery.start(), discovery.start()]), [
-    started,
-    started,
-  ])
-  assert.equal(await tcpConnect(started.port), 'connected')
+  assert.deepEqual(
+    await Promise.all([discovery.startListening(), discovery.startListening()]),
+    [started, started]
+  )
+  assert(await isListening(started.port))
 
   await Promise.all([
     discovery.stopListening(),
-    discovery.start(),
+    discovery.startListening(),
     discovery.stopListening(),
   ])
-  assert.equal(await tcpConnect(started.port), 'ECONNREFUSED')
+  assert(!(await isListening(started.port)))
 
-  await Promise.all([discovery.start(), discovery.stopListening()])
-  await discovery.start()
-  assert.equal(await tcpConnect(started.port), 'connected')
+  await Promise.all([discovery.startListening(), discovery.stopListening()])
+  await discovery.startListening()
+  assert(await isListening(started.port))
 })
 
 test('stopListening() while starting stops once started', async (t) => {
   const discovery = new LocalDiscovery({ identityKeypair: randomKeypair() })
   t.after(() => stopDiscovery(discovery))
-  const starting = discovery.start()
+  const starting = discovery.startListening()
   await discovery.stopListening()
   const { port } = await starting
-  assert.equal(await tcpConnect(port), 'ECONNREFUSED')
+  assert(!(await isListening(port)))
 })
 
 test('stopListening() does nothing when not listening', async () => {
   const discovery = new LocalDiscovery({ identityKeypair: randomKeypair() })
   await discovery.stopListening()
-  const { port } = await discovery.start()
-  assert.equal(await tcpConnect(port), 'connected')
+  const { port } = await discovery.startListening()
+  assert(await isListening(port))
   await discovery.stopListening()
 })
 
@@ -226,7 +226,7 @@ test('stopListening() does nothing when not listening', async () => {
 async function startDiscovery(t) {
   const discovery = new LocalDiscovery({ identityKeypair: randomKeypair() })
   t.after(() => stopDiscovery(discovery))
-  await discovery.start()
+  await discovery.startListening()
   return discovery
 }
 
@@ -238,21 +238,6 @@ async function stopDiscovery(discovery) {
 
 function randomKeypair() {
   return new KeyManager(randomBytes(16)).getIdentityKeypair()
-}
-
-/**
- * @param {number} port
- * @returns {Promise<string>} 'connected' or the error code
- */
-function tcpConnect(port) {
-  return new Promise((resolve) => {
-    const socket = net.connect(port, '127.0.0.1')
-    socket.once('connect', () => {
-      socket.destroy()
-      resolve('connected')
-    })
-    socket.once('error', (e) => resolve(getErrorCode(e) ?? e.message))
-  })
 }
 
 /**
@@ -319,7 +304,7 @@ async function testMultiple(t, { period, nPeers = 20 }) {
 
   const servers = await Promise.all(
     peers.map(async (peer) => {
-      const result = await peer.start()
+      const result = await peer.startListening()
       t.after(() => stopDiscovery(peer))
       return result
     })
