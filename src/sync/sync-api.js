@@ -649,7 +649,6 @@ export class SyncApi extends TypedEmitter {
     // Add peer to all core states (via namespace sync states)
     this[kSyncState].addPeer(peerSyncController.peerId)
 
-    this.#lastActivityAt = Date.now()
     this.#updateState()
 
     const peerQueue = this.#pendingDiscoveryKeys.get(protomux)
