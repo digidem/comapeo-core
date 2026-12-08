@@ -2,7 +2,6 @@ import randomBytesReadableStream from 'random-bytes-readable-stream'
 import sodium from 'sodium-universal'
 import Fastify from 'fastify'
 import assert from 'node:assert/strict'
-import net from 'node:net'
 import * as path from 'node:path'
 import { fork } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -31,6 +30,8 @@ import { kGetIconBlob } from '../src/icon-api.js'
 import { execa } from 'execa'
 import { ExhaustivenessError } from '../src/errors.js'
 import createTestnet from 'hyperdht/testnet.js'
+
+export { isListening } from '../test/helpers/is-listening.js'
 
 /** @import { InvitePeerInfo, MemberApi } from '../src/member-api.js' */
 /** @import { PublicPeerInfo } from '../src/mapeo-manager.js' */
@@ -79,23 +80,6 @@ export function connectPeers(managers) {
       )
     )
   }
-}
-
-/**
- * Whether something accepts TCP connections on a local port
- *
- * @param {number} port
- * @returns {Promise<boolean>}
- */
-export function isListening(port) {
-  return new Promise((resolve) => {
-    const socket = net.connect(port, '127.0.0.1')
-    socket.once('connect', () => {
-      socket.destroy()
-      resolve(true)
-    })
-    socket.once('error', () => resolve(false))
-  })
 }
 
 /**
