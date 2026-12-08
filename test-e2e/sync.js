@@ -1122,6 +1122,18 @@ test('starting sync again after dropping a stalled peer resumes downloading', as
   )
 })
 
+test('the idle timer does not fire after the project is closed', async (t) => {
+  const [manager] = await createManagers(1, t)
+  const project = await manager.getProject(await manager.createProject())
+  project.$sync.start({ stopAfterIdleMs: 200 })
+
+  let statesAfterClose = 0
+  await project.close()
+  project.$sync.on('sync-state', () => statesAfterClose++)
+  await delay(500)
+  assert.equal(statesAfterClose, 0)
+})
+
 test('data sync stops once it has been idle, and new data restarts the countdown', async (t) => {
   const clock = FakeTimers.install({ shouldAdvanceTime: true })
   t.after(() => clock.uninstall())
