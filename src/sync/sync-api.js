@@ -5,7 +5,6 @@ import { PeerSyncController } from './peer-sync-controller.js'
 import {
   getDataSyncActivity,
   getPeerSyncActivity,
-  getSyncEnabledState,
   isPeerFinished,
   isSynced,
   isSyncedWithPeer,
@@ -37,8 +36,6 @@ import { defaultMakeWebsocket } from '../lib/server-request.js'
 
 export const kHandleDiscoveryKey = Symbol('handle discovery key')
 export const kSyncState = Symbol('sync state')
-export const kRequestFullStop = Symbol('background')
-export const kRescindFullStopRequest = Symbol('foreground')
 export const kSetConnectionsClosing = Symbol('set connections closing')
 export const kIsFinishedWith = Symbol('is finished with')
 export const kHasServerConnections = Symbol('has server connections')
@@ -115,9 +112,6 @@ export class SyncApi extends TypedEmitter {
    */
   #finishing = new Map()
   #connectionsClosing = false
-  #hasRequestedFullStop = false
-  /** @type {SyncEnabledState} */
-  #previousSyncEnabledState = 'none'
   /** @type {number | false} */
   #stopAfterIdleMs = DEFAULT_STOP_AFTER_IDLE_MS
   #dataSyncActivity = ''
@@ -237,15 +231,12 @@ export class SyncApi extends TypedEmitter {
    * @returns {State}
    */
   #getState(namespaceSyncState) {
-    const isStopping = this.#isStopping()
     /** @type {State['data']['status']} */
     let status = 'stopped'
-    if (isStopping) status = 'stopping'
-    else if (this.#previousSyncEnabledState === 'all') status = 'syncing'
+    if (this.#isStopping()) status = 'stopping'
+    else if (this.#wantsToSyncData) status = 'syncing'
     return {
-      initial: {
-        isSyncEnabled: isStopping || this.#previousSyncEnabledState !== 'none',
-      },
+      initial: { isSyncEnabled: true },
       data: { isSyncEnabled: status !== 'stopped', status },
       remoteDeviceSyncState: getRemoteDevicesSyncState(
         namespaceSyncState,
@@ -260,27 +251,12 @@ export class SyncApi extends TypedEmitter {
   #updateState(namespaceSyncState = this[kSyncState].getState()) {
     this.#updateIdle(namespaceSyncState)
 
-    const synced = isSynced(
-      namespaceSyncState,
-      this.#peerSyncControllers.values(),
-      this.#wantsToSyncData ? NAMESPACES : PRESYNC_NAMESPACES
-    )
-
-    const syncEnabledState = getSyncEnabledState({
-      wantsToSyncData: this.#wantsToSyncData,
-      hasRequestedFullStop: this.#hasRequestedFullStop,
-      synced,
-      previousSyncEnabledState: this.#previousSyncEnabledState,
-    })
-
-    if (syncEnabledState !== this.#previousSyncEnabledState) {
-      this.#l.log(`Setting sync enabled state to "${syncEnabledState}"`)
-    }
     for (const [protomux, psc] of this.#peerSyncControllers) {
       const isFinishing = this.#updateFinishing(psc, namespaceSyncState)
-      psc.setSyncEnabledState(isFinishing ? 'all' : syncEnabledState)
-      // Namespaces that are not open with the peer count as finished, so this
-      // covers data only when it is syncing with the peer
+      psc.setSyncEnabledState(
+        this.#wantsToSyncData || isFinishing ? 'all' : 'presync'
+      )
+      // All namespaces: isPeerFinished() skips those not open with the peer
       const isWaiting =
         this.#connectionsClosing &&
         !isPeerFinished(namespaceSyncState, psc, NAMESPACES)
@@ -292,12 +268,6 @@ export class SyncApi extends TypedEmitter {
         () => this.#updateState()
       )
     }
-
-    // A finishing peer must not latch a full stop, or start() would cut it off
-    this.#previousSyncEnabledState =
-      syncEnabledState === 'none' && this.#isStopping()
-        ? 'presync'
-        : syncEnabledState
 
     for (const server of this.#serverConnections.values()) {
       this.#updateServer(server, namespaceSyncState)
@@ -439,14 +409,13 @@ export class SyncApi extends TypedEmitter {
    * cores with them. A connection closes by itself once the server is
    * finished, or after 30 seconds without progress. If data sync is on, or
    * {@link start} is called while it is open, it stays open until data sync
-   * has stopped. Does nothing for a server that is already connected. A
-   * connection that drops is not connected again until the next call.
+   * has stopped. Does nothing for a server that is already connected, or
+   * after `manager.closeConnections()`. A connection that drops is not
+   * connected again until the next call.
    *
    * @returns {void}
    */
   connectServers() {
-    if (this.#hasRequestedFullStop) return
-
     this.#getServerWebsocketUrls()
       .then((urls) => {
         if (this.#connectionsClosing) return
@@ -518,8 +487,9 @@ export class SyncApi extends TypedEmitter {
    * or a peer receiving data. A connected peer that never starts data sync
    * does not keep it on.
    *
-   * Servers are only connected to by this call. If a server connection drops,
-   * call it again to connect.
+   * After `manager.closeConnections()` servers are not connected to until
+   * `manager.allowConnections()`, which connects to them if data sync is
+   * still on. If a server connection drops, call this again to connect.
    *
    * @param {object} [options]
    * @param {number | false} [options.stopAfterIdleMs] Milliseconds without
@@ -553,22 +523,6 @@ export class SyncApi extends TypedEmitter {
    */
   stop() {
     this.#wantsToSyncData = false
-    this.#updateState()
-  }
-
-  /**
-   * Request a graceful stop to all sync.
-   */
-  [kRequestFullStop]() {
-    this.#hasRequestedFullStop = true
-    this.#updateState()
-  }
-
-  /**
-   * Rescind any requests for a full stop.
-   */
-  [kRescindFullStopRequest]() {
-    this.#hasRequestedFullStop = false
     this.#updateState()
   }
 
