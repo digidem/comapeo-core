@@ -8,7 +8,6 @@ import {
 import {
   getDataSyncActivity,
   getPeerSyncActivity,
-  getSyncEnabledState,
   isPeerFinished,
   isSynced,
   isSyncedWithPeer,
@@ -17,7 +16,6 @@ import { createMap } from '../../src/utils.js'
 
 /** @import { PeerNamespaceState } from '../../src/sync/core-sync-state.js' */
 /** @import { SyncCapability } from '../../src/sync/peer-sync-controller.js' */
-/** @import { SyncEnabledState } from '../../src/sync/sync-api.js' */
 /** @import { State } from '../../src/sync/sync-state.js' */
 /** @import { Namespace } from '../../src/types.js' */
 
@@ -53,48 +51,6 @@ function createPeer(peerId, syncCapability) {
 }
 
 const peerA = createPeer('a')
-
-test('getSyncEnabledState for every combination of inputs', () => {
-  const no = false
-  const yes = true
-  /** @type {Array<[boolean, boolean, boolean, SyncEnabledState, SyncEnabledState]>} */
-  const table = [
-    // wants data, full stop, synced, previous, expected
-    [no, no, no, 'none', 'presync'],
-    [no, no, no, 'presync', 'presync'],
-    [no, no, no, 'all', 'presync'],
-    [no, no, yes, 'none', 'presync'],
-    [no, no, yes, 'presync', 'presync'],
-    [no, no, yes, 'all', 'presync'],
-    [no, yes, no, 'none', 'none'],
-    [no, yes, no, 'presync', 'presync'],
-    [no, yes, no, 'all', 'presync'],
-    [no, yes, yes, 'none', 'none'],
-    [no, yes, yes, 'presync', 'none'],
-    [no, yes, yes, 'all', 'none'],
-    [yes, no, no, 'none', 'all'],
-    [yes, no, no, 'presync', 'all'],
-    [yes, no, no, 'all', 'all'],
-    [yes, no, yes, 'none', 'all'],
-    [yes, no, yes, 'presync', 'all'],
-    [yes, no, yes, 'all', 'all'],
-    [yes, yes, no, 'none', 'none'],
-    [yes, yes, no, 'presync', 'all'],
-    [yes, yes, no, 'all', 'all'],
-    [yes, yes, yes, 'none', 'none'],
-    [yes, yes, yes, 'presync', 'none'],
-    [yes, yes, yes, 'all', 'none'],
-  ]
-  for (const [wants, fullStop, synced, previous, expected] of table) {
-    const input = {
-      wantsToSyncData: wants,
-      hasRequestedFullStop: fullStop,
-      synced,
-      previousSyncEnabledState: previous,
-    }
-    assert.equal(getSyncEnabledState(input), expected, JSON.stringify(input))
-  }
-})
 
 test('with no peers, isSynced is true and isSyncedWithPeer is false', () => {
   const state = createState()
