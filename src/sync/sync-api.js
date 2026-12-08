@@ -418,9 +418,8 @@ export class SyncApi extends TypedEmitter {
    * cores with them. A connection closes by itself once the server is
    * finished, or after 30 seconds without progress. If data sync is on, or
    * {@link start} is called while it is open, it stays open until data sync
-   * has stopped. Does nothing for a server that is already connected, or
-   * while a full stop is requested with `kRequestFullStop`. A connection that
-   * drops is not connected again until the next call.
+   * has stopped. Does nothing for a server that is already connected. A
+   * connection that drops is not connected again until the next call.
    *
    * @returns {void}
    */
