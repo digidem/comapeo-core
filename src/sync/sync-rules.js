@@ -148,3 +148,24 @@ export function getDataSyncActivity(state) {
     ])
   )
 }
+
+/**
+ * Changes whenever data moves between us and one peer, in either direction.
+ * Used to tell whether a peer that is replicating data with us has stalled.
+ *
+ * @param {State} state
+ * @param {string} peerId
+ * @returns {string}
+ */
+export function getPeerDataSyncActivity(state, peerId) {
+  let activity = ''
+  for (const ns of DATA_NAMESPACES) {
+    const remoteState = getOwn(state[ns].remoteStates, peerId)
+    if (!remoteState) continue
+    // `have` only goes up, so a block sent while another becomes wanted still
+    // shows as activity
+    const { have, want, wanted } = remoteState
+    activity += `${ns}:${have}/${want}/${wanted} `
+  }
+  return activity
+}
