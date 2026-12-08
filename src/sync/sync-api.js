@@ -264,8 +264,8 @@ export class SyncApi extends TypedEmitter {
 
     const synced = isSynced(
       namespaceSyncState,
-      this.#wantsToSyncData ? 'full' : 'initial',
-      this.#peerSyncControllers
+      this.#peerSyncControllers.values(),
+      this.#wantsToSyncData ? NAMESPACES : PRESYNC_NAMESPACES
     )
 
     const syncEnabledState = getSyncEnabledState({
@@ -451,6 +451,7 @@ export class SyncApi extends TypedEmitter {
     ) {
       throw new InvalidSyncTimeoutsError({ initialPeerWaitMs, timeoutMs })
     }
+    const namespaces = type === 'initial' ? PRESYNC_NAMESPACES : NAMESPACES
 
     return new Promise((resolve, reject) => {
       /** @type {NodeJS.Timeout | null} */
@@ -493,7 +494,7 @@ export class SyncApi extends TypedEmitter {
           reject(new PeerDisconnectedError())
           return
         }
-        if (isSynced(state, type, this.#peerSyncControllers)) {
+        if (isSynced(state, this.#peerSyncControllers.values(), namespaces)) {
           this[kSyncState].off('state', onState)
           if (initialPeersTimeoutId) clearTimeout(initialPeersTimeoutId)
           resolve()
@@ -521,7 +522,11 @@ export class SyncApi extends TypedEmitter {
     abortSignal.throwIfAborted()
 
     const isPeerSynced = () =>
-      isSyncedWithPeer(this[kSyncState].getState(), deviceId, namespaces)
+      isSyncedWithPeer(
+        this[kSyncState].getState(),
+        { peerId: deviceId },
+        namespaces
+      )
     if (isPeerSynced()) return
 
     return new Promise((resolve, reject) => {
