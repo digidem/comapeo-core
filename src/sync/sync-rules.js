@@ -129,9 +129,10 @@ export function isPeerFinished(state, { peerId, syncCapability }, namespaces) {
 }
 
 /**
- * Changes whenever data moves or is added: our have, or any peer's want or
- * wanted, in the data namespaces. Data sync stops after this has not changed
- * for `stopAfterIdleMs`. A peer disconnecting changes it too.
+ * Changes whenever our data changes (created or received), a peer receives
+ * data, or a peer connects or disconnects. Data sync stops after this has not
+ * changed for `stopAfterIdleMs`. Leaves out what we want from a peer, so a
+ * peer that gains data but never sends it does not count.
  *
  * @param {State} state
  * @returns {string}
@@ -140,9 +141,10 @@ export function getDataSyncActivity(state) {
   return JSON.stringify(
     DATA_NAMESPACES.map((ns) => [
       state[ns].localState.have,
-      Object.entries(state[ns].remoteStates).map(
-        ([peerId, { want, wanted }]) => [peerId, want, wanted]
-      ),
+      Object.entries(state[ns].remoteStates).map(([peerId, { want }]) => [
+        peerId,
+        want,
+      ]),
     ])
   )
 }

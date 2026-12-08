@@ -232,7 +232,7 @@ test('isPeerFinished skips blocked namespaces and those it was not given', () =>
   assert.equal(isPeerFinished(state, blockedPeer, NAMESPACES), false)
 })
 
-test('getDataSyncActivity changes with our have and peers want and wanted, in data namespaces only', () => {
+test('getDataSyncActivity changes with our have and peers want, in data namespaces only', () => {
   const peers = { a: started, b: started }
   const before = getDataSyncActivity(createState(peers))
   for (const ns of NAMESPACES) {
@@ -248,7 +248,7 @@ test('getDataSyncActivity changes with our have and peers want and wanted, in da
       [
         'peer wanted',
         (s) => (s.remoteStates.b = { ...started, wanted: 1 }),
-        isData,
+        false,
       ],
       ['our want', (s) => (s.localState.want = 1), false],
       ['our wanted', (s) => (s.localState.wanted = 1), false],

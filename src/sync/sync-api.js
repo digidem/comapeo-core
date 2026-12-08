@@ -412,7 +412,9 @@ export class SyncApi extends TypedEmitter {
    * Start syncing data cores. Data sync stops by itself, as if {@link stop}
    * was called, once there has been no data sync activity for
    * `stopAfterIdleMs`. Activity is this method being called, a peer
-   * connecting, or data being added or moving in either direction.
+   * connecting, our data changing (created here or received), or a peer
+   * receiving data. A connected peer that never starts data sync does not
+   * keep it on.
    *
    * If the app is backgrounded and sync has already completed, this will do
    * nothing until the app is foregrounded.
