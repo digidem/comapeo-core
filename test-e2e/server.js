@@ -804,6 +804,33 @@ test('connectServers() syncs config with the server, then disconnects by itself'
   )
 })
 
+test('connectServers() disconnects a server that never completes the handshake', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const { project, serverDeviceId, relay, websockets } =
+    await createRelayedManagerWithServer(t)
+  // Sync state has settled, so that only connecting can start the wait
+  await waitFor(() => !isServerConnected(project, serverDeviceId))
+  await clock.tickAsync(1000)
+  const seen = trackServerSyncState(project, serverDeviceId)
+
+  // Holds the server's side of the handshake, so it does not become a peer
+  relay.pause()
+  project.$sync.connectServers()
+  await waitFor(() => websockets.length > 0)
+  await clock.tickAsync(20_000)
+  assert(
+    websockets[0].readyState <= WebSocket.OPEN,
+    'still connected 20 s after connecting'
+  )
+
+  // Past the 30 s that we wait for a server making no progress
+  await clock.tickAsync(20_000)
+  await waitForWebsocketClosed(websockets)
+  assert(!seen.last, 'server never appeared as a peer')
+})
+
 test('connectServers() disconnects a server that has stalled, and progress restarts the wait', async (t) => {
   const clock = FakeTimers.install({ shouldAdvanceTime: true })
   t.after(() => clock.uninstall())
