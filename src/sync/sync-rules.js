@@ -21,13 +21,13 @@ import { getOwn } from '../lib/get-own.js'
  * | yes                | yes                  | no      | all     |
  * | yes                | yes                  | yes     | none    |
  *
- * The table holds while the previous state is not "none". Under a full stop
- * "none" is kept whatever is left to sync, so new peers or data don't undo it.
+ * Once a full stop has reached "none" it stays there until the full stop is
+ * rescinded, so new peers or data don't restart sync.
  *
  * @param {object} opts
  * @param {boolean} opts.wantsToSyncData
  * @param {boolean} opts.hasRequestedFullStop
- * @param {boolean} opts.synced {@link isSynced} for the namespaces we want to sync
+ * @param {boolean} opts.synced `isSynced(state, wantsToSyncData ? 'full' : 'initial', peers)`
  * @param {SyncEnabledState} opts.previousSyncEnabledState
  * @returns {SyncEnabledState}
  */
@@ -44,7 +44,9 @@ export function getSyncEnabledState({
 }
 
 /**
- * Is the sync state "synced", e.g. is there nothing left to sync
+ * Nothing left to sync with the connected peers: no local dataToSync, and
+ * every peer has a remote state past "starting" in each namespace it is not
+ * blocked in. Ignores want/wanted. Used by waitForSync and autostop.
  *
  * @param {State} state
  * @param {SyncType} type
@@ -65,6 +67,9 @@ export function isSynced(state, type, peerSyncControllers) {
 }
 
 /**
+ * One peer has a remote state in every given namespace with nothing wanted
+ * either way. Ignores dataToSync and capability. Used by kWaitForSyncWithPeer.
+ *
  * @param {State} state
  * @param {string} peerId
  * @param {ReadonlyArray<Namespace>} namespaces
