@@ -268,7 +268,14 @@ export class SyncApi extends TypedEmitter {
       this.#peerSyncControllers
     )
 
-    if (this.#wantsToSyncData && !this.#hasRequestedFullStop && synced) {
+    const syncEnabledState = getSyncEnabledState({
+      wantsToSyncData: this.#wantsToSyncData,
+      hasRequestedFullStop: this.#hasRequestedFullStop,
+      synced,
+      previousSyncEnabledState: this.#previousSyncEnabledState,
+    })
+
+    if (syncEnabledState === 'all' && synced) {
       if (typeof this.#autostopDataSyncAfter === 'number') {
         this.#autostopDataSyncTimeout ??= setTimeout(() => {
           this.#wantsToSyncData = false
@@ -279,12 +286,6 @@ export class SyncApi extends TypedEmitter {
       this.#clearAutostopDataSyncTimeoutIfExists()
     }
 
-    const syncEnabledState = getSyncEnabledState({
-      wantsToSyncData: this.#wantsToSyncData,
-      hasRequestedFullStop: this.#hasRequestedFullStop,
-      synced,
-      previousSyncEnabledState: this.#previousSyncEnabledState,
-    })
     if (syncEnabledState !== this.#previousSyncEnabledState) {
       this.#l.log(`Setting sync enabled state to "${syncEnabledState}"`)
     }
