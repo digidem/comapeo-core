@@ -197,16 +197,18 @@ test('isSynced ignores remote states of peers it was not given', () => {
 })
 
 test('isPeerFinished when nothing can move in the given namespaces', () => {
-  /** @type {Array<[Partial<PeerNamespaceState> | null, boolean]>} */
+  /** @type {Array<[Partial<PeerNamespaceState> | null, boolean, boolean]>} */
   const table = [
-    [null, true],
-    [{ status: 'stopped', want: 1, wanted: 1 }, true],
-    [{ status: 'starting' }, false],
-    [{ status: 'started' }, true],
-    [{ status: 'started', want: 1 }, false],
-    [{ status: 'started', wanted: 1 }, false],
+    // blob state, finished, finished with requireOpen
+    [null, true, false],
+    [{ status: 'stopped' }, true, false],
+    [{ status: 'stopped', want: 1, wanted: 1 }, true, false],
+    [{ status: 'starting' }, false, false],
+    [{ status: 'started' }, true, true],
+    [{ status: 'started', want: 1 }, false, false],
+    [{ status: 'started', wanted: 1 }, false, false],
   ]
-  for (const [blobState, expected] of table) {
+  for (const [blobState, expected, expectedIfOpen] of table) {
     const state = createState({ a: started })
     if (blobState) {
       state.blob.remoteStates.a = { ...started, ...blobState }
@@ -218,6 +220,11 @@ test('isPeerFinished when nothing can move in the given namespaces', () => {
       isPeerFinished(state, peerA, DATA_NAMESPACES),
       expected,
       message
+    )
+    assert.equal(
+      isPeerFinished(state, peerA, DATA_NAMESPACES, { requireOpen: true }),
+      expectedIfOpen,
+      `${message} with requireOpen`
     )
   }
 })
@@ -231,6 +238,29 @@ test('isPeerFinished skips blocked namespaces and those it was not given', () =>
   const blockedPeer = createPeer('a', { blob: 'blocked' })
   assert.equal(isPeerFinished(state, blockedPeer, DATA_NAMESPACES), true)
   assert.equal(isPeerFinished(state, blockedPeer, NAMESPACES), false)
+})
+
+test('isPeerFinished with requireOpen skips the same namespaces', () => {
+  const requireOpen = { requireOpen: true }
+  const state = createState({ a: started })
+  delete state.blob.remoteStates.a
+  assert.equal(isPeerFinished(state, peerA, NAMESPACES, requireOpen), false)
+  assert.equal(isPeerFinished(state, peerA, ['data'], requireOpen), true)
+  const blockedPeer = createPeer('a', { blob: 'blocked' })
+  assert.equal(
+    isPeerFinished(state, blockedPeer, NAMESPACES, requireOpen),
+    true
+  )
+  assert.equal(
+    isPeerFinished(createState(), peerA, [], requireOpen),
+    true,
+    'no namespaces to wait for'
+  )
+  assert.equal(
+    isPeerFinished(createState(), peerA, PRESYNC_NAMESPACES, requireOpen),
+    false,
+    'a peer with no remote state has not opened anything'
+  )
 })
 
 test('getDataSyncActivity changes with our have and peers want, in data namespaces only', () => {
