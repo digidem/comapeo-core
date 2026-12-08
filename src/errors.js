@@ -527,7 +527,7 @@ export const UnexpectedError = createErrorClass({
 export const AutoStopTimeoutError = createErrorClass({
   code: 'AUTO_STOP_TIMEOUT_ERROR',
   message:
-    'Auto-stop timeout must be Infinity or a positive integer between 0 and the largest 32-bit signed integer',
+    'stopAfterIdleMs must be false or a positive integer no larger than 2147483647',
   status: 400,
 })
 
