@@ -520,13 +520,13 @@ export class SyncApi extends TypedEmitter {
   async [kWaitForSyncWithPeer](deviceId, namespaces, abortSignal) {
     abortSignal.throwIfAborted()
 
-    const isSynced = () =>
+    const isPeerSynced = () =>
       isSyncedWithPeer(this[kSyncState].getState(), deviceId, namespaces)
-    if (isSynced()) return
+    if (isPeerSynced()) return
 
     return new Promise((resolve, reject) => {
       const check = () => {
-        if (isSynced()) {
+        if (isPeerSynced()) {
           cleanup()
           resolve()
         }
@@ -535,7 +535,7 @@ export class SyncApi extends TypedEmitter {
         cleanup()
         // 'state' events are throttled, so check the live state. Relies on the
         // mapeo/rpc channel closing before hypercore channels delete remote state
-        if (isSynced()) {
+        if (isPeerSynced()) {
           resolve()
         } else {
           reject(abortSignal.reason)
