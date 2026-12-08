@@ -7,7 +7,7 @@ import { getOwn } from '../lib/get-own.js'
 /** @import { State } from './sync-state.js' */
 
 /**
- * Decide which namespaces to sync.
+ * The sync level for the project as a whole.
  *
  * | Want to sync data? | Full stop requested? | Synced? | Enabled |
  * |--------------------|----------------------|---------|---------|
@@ -23,9 +23,8 @@ import { getOwn } from '../lib/get-own.js'
  * Once a full stop has reached "none" it stays there until the full stop is
  * rescinded, so new peers or data don't restart sync.
  *
- * This is the level for the project. SyncApi holds a peer that is still
- * finishing after stop() at "all" until {@link isPeerFinished}, and does not
- * count "none" as reached while any peer is finishing.
+ * SyncApi can hold a single peer above this level while it finishes after
+ * stop().
  *
  * Temporary: goes when closeConnections() replaces the full stop (#1421).
  *
@@ -101,9 +100,16 @@ export function isSyncedWithPeer(state, { peerId }, namespaces) {
 }
 
 /**
- * Nothing can move between us and this peer in the given namespaces: in each
- * one it is not blocked in, it is either not replicating with us or has
- * nothing wanted either way. Used to finish with a peer after stop().
+ * Is it safe to stop syncing these namespaces with this peer? True when
+ * nothing can still move between us: each namespace is either not replicating
+ * with the peer, or is replicating with nothing wanted either way.
+ *
+ * {@link isSyncedWithPeer} asks a different question: does each side have
+ * everything? They differ for a namespace that is not replicating (the peer
+ * has not started it, or we have no state for it). This ignores what is still
+ * wanted there, because it cannot be sent. isSyncedWithPeer does not.
+ *
+ * Namespaces the peer is blocked in are skipped.
  *
  * @param {State} state
  * @param {Pick<PeerSyncController, 'peerId' | 'syncCapability'>} peer
