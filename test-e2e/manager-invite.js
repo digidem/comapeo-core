@@ -710,9 +710,10 @@ test('Attempting to accept unknown inviteId throws', async (t) => {
   const creatorProject = await creator.getProject(createdProjectId)
 
   const inviteReceivedPromise = pEvent(joiner.invite, 'invite-received')
-  creatorProject.$member.invite(joiner.deviceId, {
-    roleId: MEMBER_ROLE_ID,
-  })
+  // Never answered, so it is aborted when the peers disconnect
+  creatorProject.$member
+    .invite(joiner.deviceId, { roleId: MEMBER_ROLE_ID })
+    .catch(noop)
   await inviteReceivedPromise
   await assert.rejects(
     () => joiner.invite.accept({ inviteId: randomBytes(32).toString('hex') }),
