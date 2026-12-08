@@ -286,11 +286,8 @@ export class SyncApi extends TypedEmitter {
         ? 'presync'
         : syncEnabledState
 
-    // What a server that is no longer wanted is still replicating
-    const serverNamespaces =
-      syncEnabledState === 'none' ? [] : PRESYNC_NAMESPACES
     for (const server of this.#serverConnections.values()) {
-      this.#updateServer(server, namespaceSyncState, serverNamespaces)
+      this.#updateServer(server, namespaceSyncState)
     }
 
     this.emit('sync-state', this.#getState(namespaceSyncState))
@@ -354,33 +351,34 @@ export class SyncApi extends TypedEmitter {
   }
 
   /**
-   * A server connection is wanted while data sync is on, and while the server
-   * is finishing after {@link stop}. After that it is closed once the server
-   * is finished in the namespaces it is replicating, or its want and wanted
-   * there have not changed for {@link FINISHING_STALL_TIMEOUT_MS}.
+   * A server connection is wanted while data sync is on. After that it is
+   * closed once the server is finished, or cut off when its want and wanted
+   * have not changed for {@link FINISHING_STALL_TIMEOUT_MS}.
    *
    * @param {{ websocket: WebSocket, protomux: import('protomux') }} server
    * @param {import('./sync-state.js').State} namespaceSyncState
-   * @param {ReadonlyArray<Namespace>} namespaces
    */
-  #updateServer({ websocket, protomux }, namespaceSyncState, namespaces) {
+  #updateServer({ websocket, protomux }, namespaceSyncState) {
     const psc = this.#peerSyncControllers.get(protomux)
-    const isWanted = this.#wantsToSyncData || (psc && this.#finishing.has(psc))
-    // A connection with no peer yet has not synced anything
-    const isFinished =
-      psc &&
-      isPeerFinished(namespaceSyncState, psc, namespaces, { requireOpen: true })
-    if (isWanted) {
+    if (this.#wantsToSyncData) {
       this.#setStallTimer(websocket, undefined)
-    } else if (isFinished) {
+    } else if (
+      // A connection with no peer yet has not synced anything
+      psc &&
+      !this.#finishing.has(psc) &&
+      isPeerFinished(namespaceSyncState, psc, PRESYNC_NAMESPACES, {
+        requireOpen: true,
+      })
+    ) {
+      // The stall timer is left running: a dead link never answers the close
       websocket.close()
     } else {
       const progress = psc
-        ? getPeerSyncActivity(namespaceSyncState, psc.peerId, namespaces)
+        ? getPeerSyncActivity(namespaceSyncState, psc.peerId, NAMESPACES)
         : 'connecting'
       this.#setStallTimer(websocket, progress, () => {
         this.#l.log('No sync progress with server, disconnecting')
-        websocket.close()
+        websocket.terminate()
       })
     }
   }
