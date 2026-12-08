@@ -7,7 +7,7 @@ import {
 } from '../../src/constants.js'
 import {
   getDataSyncActivity,
-  getPeerDataSyncActivity,
+  getPeerSyncActivity,
   getSyncEnabledState,
   isPeerFinished,
   isSynced,
@@ -307,32 +307,38 @@ test('getDataSyncActivity tells peers apart', () => {
   assert.notEqual(aWants, onlyA, 'changes when a peer disconnects')
 })
 
-test("getPeerDataSyncActivity changes with one peer's have, want and wanted, in data namespaces only", () => {
+test("getPeerSyncActivity changes with one peer's have, want and wanted, in the given namespaces only", () => {
   const peers = { a: started, b: started }
-  const before = getPeerDataSyncActivity(createState(peers), 'a')
-  for (const ns of NAMESPACES) {
-    const isData = DATA_NAMESPACES.includes(ns)
-    /** @type {Array<[string, (nsState: State[Namespace]) => void, boolean]>} */
-    const table = [
-      ['want', (s) => (s.remoteStates.a = { ...started, want: 1 }), isData],
-      ['wanted', (s) => (s.remoteStates.a = { ...started, wanted: 1 }), isData],
-      ['have', (s) => (s.remoteStates.a = { ...started, have: 2 }), isData],
-      ['no state', (s) => delete s.remoteStates.a, isData],
-      ['our have', (s) => (s.localState.have = 2), false],
-      [
-        'another peer want',
-        (s) => (s.remoteStates.b = { ...started, want: 1 }),
-        false,
-      ],
-    ]
-    for (const [what, change, expected] of table) {
-      const state = createState(peers)
-      change(state[ns])
-      assert.equal(
-        getPeerDataSyncActivity(state, 'a') !== before,
-        expected,
-        `${what} in ${ns}`
-      )
+  for (const namespaces of [DATA_NAMESPACES, PRESYNC_NAMESPACES]) {
+    const before = getPeerSyncActivity(createState(peers), 'a', namespaces)
+    for (const ns of NAMESPACES) {
+      const isGiven = namespaces.includes(ns)
+      /** @type {Array<[string, (nsState: State[Namespace]) => void, boolean]>} */
+      const table = [
+        ['want', (s) => (s.remoteStates.a = { ...started, want: 1 }), isGiven],
+        [
+          'wanted',
+          (s) => (s.remoteStates.a = { ...started, wanted: 1 }),
+          isGiven,
+        ],
+        ['have', (s) => (s.remoteStates.a = { ...started, have: 2 }), isGiven],
+        ['no state', (s) => delete s.remoteStates.a, isGiven],
+        ['our have', (s) => (s.localState.have = 2), false],
+        [
+          'another peer want',
+          (s) => (s.remoteStates.b = { ...started, want: 1 }),
+          false,
+        ],
+      ]
+      for (const [what, change, expected] of table) {
+        const state = createState(peers)
+        change(state[ns])
+        assert.equal(
+          getPeerSyncActivity(state, 'a', namespaces) !== before,
+          expected,
+          `${what} in ${ns}`
+        )
+      }
     }
   }
 })
