@@ -23,6 +23,10 @@ import { getOwn } from '../lib/get-own.js'
  * Once a full stop has reached "none" it stays there until the full stop is
  * rescinded, so new peers or data don't restart sync.
  *
+ * This is the level for the project. SyncApi holds a peer that is still
+ * finishing after stop() at "all" until {@link isPeerFinished}, and does not
+ * count "none" as reached while any peer is finishing.
+ *
  * Temporary: goes when closeConnections() replaces the full stop (#1421).
  *
  * @param {object} opts
