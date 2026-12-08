@@ -687,10 +687,10 @@ test('a peer that connects after stopping sync is not sent data', async (t) => {
 
   const disconnectInvitee = connectPeers([invitor, invitee])
   t.after(disconnectInvitee)
-  const inviteeIsDownloading = waitForDataTransfer(
+  const inviteeIsDownloading = waitForPeerData(
     invitorProject,
     invitee.deviceId,
-    { want: true }
+    (data) => data.isSyncEnabled && data.want > 0
   )
   for (const project of projects) project.$sync.start()
   await inviteeIsDownloading
@@ -1027,7 +1027,10 @@ for (const deviceWithData of /** @type {const} */ (['starter', 'other'])) {
     t.after(disconnect)
     await waitForSync([invitorProject, inviteeProject], 'initial')
 
-    await waitForDataOutstanding(invitorProject, invitee.deviceId)
+    /** @param {{ want: number, wanted: number }} data */
+    const isOutstanding = (data) =>
+      (deviceWithData === 'starter' ? data.want : data.wanted) > 0
+    await waitForPeerData(invitorProject, invitee.deviceId, isOutstanding)
     invitorProject.$sync.start({ stopAfterIdleMs: 10_000 })
     await clock.tickAsync(8000)
     assert.equal(
@@ -1045,7 +1048,7 @@ for (const deviceWithData of /** @type {const} */ (['starter', 'other'])) {
     const { data } =
       invitorProject.$sync.getState().remoteDeviceSyncState[invitee.deviceId]
     assert(
-      deviceWithData === 'starter' ? data.want > 0 : data.wanted > 0,
+      isOutstanding(data),
       'data is still outstanding, so the devices never became synced'
     )
   })
@@ -2099,10 +2102,14 @@ async function startSyncAndHoldMidTransfer(
   })
   t.after(() => link.destroy())
   await waitForSync([invitorProject, inviteeProject], 'initial')
-  const isMidTransfer = waitForDataTransfer(invitorProject, invitee.deviceId, {
-    want,
-    wanted,
-  })
+  const isMidTransfer = waitForPeerData(
+    invitorProject,
+    invitee.deviceId,
+    (data) =>
+      data.isSyncEnabled &&
+      (!want || data.want > 0) &&
+      (!wanted || data.wanted > 0)
+  )
   invitorProject.$sync.start()
   inviteeProject.$sync.start()
   await isMidTransfer
@@ -2111,42 +2118,21 @@ async function startSyncAndHoldMidTransfer(
 }
 
 /**
- * Wait until data sync with a peer is under way with blocks outstanding.
+ * Wait until our state for a peer's data sync passes a check.
  *
  * @param {MapeoProject} project
  * @param {string} peerId
- * @param {object} opts
- * @param {boolean} [opts.want] the peer still wants data from us
- * @param {boolean} [opts.wanted] we still want data from the peer
+ * @param {(data: { isSyncEnabled: boolean, want: number, wanted: number }) => boolean} check
  */
-async function waitForDataTransfer(project, peerId, { want, wanted }) {
-  const isMidTransfer = () => {
+async function waitForPeerData(project, peerId, check) {
+  const isPassing = () => {
     const data = project.$sync.getState().remoteDeviceSyncState[peerId]?.data
-    if (!data?.isSyncEnabled) return false
-    return (!want || data.want > 0) && (!wanted || data.wanted > 0)
+    return Boolean(data && check(data))
   }
-  if (isMidTransfer()) return
+  if (isPassing()) return
   // 'sync-state' is throttled, and a small transfer can finish within one window
   await pEvent(project.$sync[kSyncState], 'update', {
-    filter: isMidTransfer,
-    timeout: 10_000,
-  })
-}
-
-/**
- * Wait until we and a peer know of data that one wants from the other.
- *
- * @param {MapeoProject} project
- * @param {string} peerId
- */
-async function waitForDataOutstanding(project, peerId) {
-  const isOutstanding = () => {
-    const data = project.$sync.getState().remoteDeviceSyncState[peerId]?.data
-    return Boolean(data && (data.want > 0 || data.wanted > 0))
-  }
-  if (isOutstanding()) return
-  await pEvent(project.$sync[kSyncState], 'update', {
-    filter: isOutstanding,
+    filter: isPassing,
     timeout: 10_000,
   })
 }
