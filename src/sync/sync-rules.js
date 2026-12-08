@@ -1,10 +1,9 @@
-import { NAMESPACES, PRESYNC_NAMESPACES } from '../constants.js'
 import { ExhaustivenessError } from '../errors.js'
 import { getOwn } from '../lib/get-own.js'
 
 /** @import { Namespace } from '../types.js' */
 /** @import { PeerSyncController } from './peer-sync-controller.js' */
-/** @import { SyncEnabledState, SyncType } from './sync-api.js' */
+/** @import { SyncEnabledState } from './sync-api.js' */
 /** @import { State } from './sync-state.js' */
 
 /**
@@ -24,10 +23,12 @@ import { getOwn } from '../lib/get-own.js'
  * Once a full stop has reached "none" it stays there until the full stop is
  * rescinded, so new peers or data don't restart sync.
  *
+ * Temporary: goes when closeConnections() replaces the full stop (#1421).
+ *
  * @param {object} opts
  * @param {boolean} opts.wantsToSyncData
  * @param {boolean} opts.hasRequestedFullStop
- * @param {boolean} opts.synced `isSynced(state, wantsToSyncData ? 'full' : 'initial', peers)`
+ * @param {boolean} opts.synced `isSynced()` for all namespaces if `wantsToSyncData`, else the presync ones
  * @param {SyncEnabledState} opts.previousSyncEnabledState
  * @returns {SyncEnabledState}
  */
@@ -49,16 +50,15 @@ export function getSyncEnabledState({
  * blocked in. Ignores want/wanted. Used by waitForSync and autostop.
  *
  * @param {State} state
- * @param {SyncType} type
- * @param {{ values(): Iterable<Pick<PeerSyncController, 'peerId' | 'syncCapability'>> }} peerSyncControllers
+ * @param {Iterable<Pick<PeerSyncController, 'peerId' | 'syncCapability'>>} peers
+ * @param {ReadonlyArray<Namespace>} namespaces
  */
-export function isSynced(state, type, peerSyncControllers) {
-  const namespaces = type === 'initial' ? PRESYNC_NAMESPACES : NAMESPACES
+export function isSynced(state, peers, namespaces) {
+  const peerList = [...peers]
   for (const ns of namespaces) {
     if (state[ns].dataToSync) return false
-    for (const psc of peerSyncControllers.values()) {
-      const { peerId } = psc
-      if (psc.syncCapability[ns] === 'blocked') continue
+    for (const { peerId, syncCapability } of peerList) {
+      if (syncCapability[ns] === 'blocked') continue
       if (!(peerId in state[ns].remoteStates)) return false
       if (state[ns].remoteStates[peerId].status === 'starting') return false
     }
@@ -71,10 +71,10 @@ export function isSynced(state, type, peerSyncControllers) {
  * either way. Ignores dataToSync and capability. Used by kWaitForSyncWithPeer.
  *
  * @param {State} state
- * @param {string} peerId
+ * @param {Pick<PeerSyncController, 'peerId'>} peer
  * @param {ReadonlyArray<Namespace>} namespaces
  */
-export function isSyncedWithPeer(state, peerId, namespaces) {
+export function isSyncedWithPeer(state, { peerId }, namespaces) {
   for (const ns of namespaces) {
     const remoteDeviceSyncState = getOwn(state[ns].remoteStates, peerId)
     if (!remoteDeviceSyncState) return false

@@ -91,48 +91,55 @@ test('getSyncEnabledState for every combination of inputs', () => {
 
 test('with no peers, isSynced is true and isSyncedWithPeer is false', () => {
   const state = createState()
-  assert.equal(isSynced(state, 'initial', []), true)
-  assert.equal(isSynced(state, 'full', []), true)
-  assert.equal(isSyncedWithPeer(state, 'a', NAMESPACES), false)
+  assert.equal(isSynced(state, [], PRESYNC_NAMESPACES), true)
+  assert.equal(isSynced(state, [], NAMESPACES), true)
+  assert.equal(isSyncedWithPeer(state, { peerId: 'a' }, NAMESPACES), false)
 })
 
 test('a peer with nothing wanted is synced, whether started or stopped', () => {
   for (const status of /** @type {const} */ (['started', 'stopped'])) {
     const state = createState({ a: { ...started, status } })
-    assert.equal(isSynced(state, 'full', [peerA]), true, status)
-    assert.equal(isSyncedWithPeer(state, 'a', NAMESPACES), true, status)
+    assert.equal(isSynced(state, [peerA], NAMESPACES), true, status)
+    assert.equal(
+      isSyncedWithPeer(state, { peerId: 'a' }, NAMESPACES),
+      true,
+      status
+    )
   }
 })
 
 test('a peer is not synced while a namespace has no remote state for it', () => {
   const state = createState({ a: started })
   delete state.blob.remoteStates.a
-  assert.equal(isSynced(state, 'full', [peerA]), false)
-  assert.equal(isSyncedWithPeer(state, 'a', NAMESPACES), false)
+  assert.equal(isSynced(state, [peerA], NAMESPACES), false)
+  assert.equal(isSyncedWithPeer(state, { peerId: 'a' }, NAMESPACES), false)
 })
 
 test('a peer is not synced while it is starting in a namespace', () => {
   const state = createState({ a: started })
   state.blob.remoteStates.a = starting
-  assert.equal(isSynced(state, 'full', [peerA]), false)
-  assert.equal(isSyncedWithPeer(state, 'a', NAMESPACES), false)
+  assert.equal(isSynced(state, [peerA], NAMESPACES), false)
+  assert.equal(isSyncedWithPeer(state, { peerId: 'a' }, NAMESPACES), false)
 })
 
 test('only the requested namespaces are checked', () => {
   const state = createState({ a: started })
   state.data.remoteStates.a = starting
-  assert.equal(isSynced(state, 'initial', [peerA]), true)
-  assert.equal(isSynced(state, 'full', [peerA]), false)
-  assert.equal(isSyncedWithPeer(state, 'a', PRESYNC_NAMESPACES), true)
-  assert.equal(isSyncedWithPeer(state, 'a', ['data']), false)
+  assert.equal(isSynced(state, [peerA], PRESYNC_NAMESPACES), true)
+  assert.equal(isSynced(state, [peerA], NAMESPACES), false)
+  assert.equal(
+    isSyncedWithPeer(state, { peerId: 'a' }, PRESYNC_NAMESPACES),
+    true
+  )
+  assert.equal(isSyncedWithPeer(state, { peerId: 'a' }, ['data']), false)
 })
 
 test('dataToSync is read by isSynced and not by isSyncedWithPeer', () => {
   const state = createState({ a: started })
   state.data.dataToSync = true
-  assert.equal(isSynced(state, 'full', [peerA]), false)
-  assert.equal(isSynced(state, 'full', []), false, 'even with no peers')
-  assert.equal(isSyncedWithPeer(state, 'a', NAMESPACES), true)
+  assert.equal(isSynced(state, [peerA], NAMESPACES), false)
+  assert.equal(isSynced(state, [], NAMESPACES), false, 'even with no peers')
+  assert.equal(isSyncedWithPeer(state, { peerId: 'a' }, NAMESPACES), true)
 })
 
 test('want and wanted of a peer are read by isSyncedWithPeer and not by isSynced', () => {
@@ -141,8 +148,12 @@ test('want and wanted of a peer are read by isSyncedWithPeer and not by isSynced
       const peerState = { ...started, status, ...wantOrWanted }
       const state = createState({ a: peerState })
       const message = JSON.stringify(peerState)
-      assert.equal(isSynced(state, 'full', [peerA]), true, message)
-      assert.equal(isSyncedWithPeer(state, 'a', NAMESPACES), false, message)
+      assert.equal(isSynced(state, [peerA], NAMESPACES), true, message)
+      assert.equal(
+        isSyncedWithPeer(state, { peerId: 'a' }, NAMESPACES),
+        false,
+        message
+      )
     }
   }
 })
@@ -152,9 +163,9 @@ test('a blocked namespace is skipped by isSynced and not by isSyncedWithPeer', (
   delete state.data.remoteStates.a
   state.blob.remoteStates.a = starting
   const blockedPeer = createPeer('a', { data: 'blocked', blob: 'blocked' })
-  assert.equal(isSynced(state, 'full', [peerA]), false)
-  assert.equal(isSynced(state, 'full', [blockedPeer]), true)
-  assert.equal(isSyncedWithPeer(state, 'a', NAMESPACES), false)
+  assert.equal(isSynced(state, [peerA], NAMESPACES), false)
+  assert.equal(isSynced(state, [blockedPeer], NAMESPACES), true)
+  assert.equal(isSyncedWithPeer(state, { peerId: 'a' }, NAMESPACES), false)
 })
 
 test('a namespace of unknown capability is not skipped by isSynced', () => {
@@ -162,15 +173,18 @@ test('a namespace of unknown capability is not skipped by isSynced', () => {
     'a',
     createMap(NAMESPACES, /** @type {SyncCapability} */ ('unknown'))
   )
-  assert.equal(isSynced(createState(), 'initial', [unknownPeer]), false)
+  assert.equal(
+    isSynced(createState(), [unknownPeer], PRESYNC_NAMESPACES),
+    false
+  )
   const state = createState({ a: started })
-  assert.equal(isSynced(state, 'initial', [unknownPeer]), true)
+  assert.equal(isSynced(state, [unknownPeer], PRESYNC_NAMESPACES), true)
   state.auth.remoteStates.a = starting
-  assert.equal(isSynced(state, 'initial', [unknownPeer]), false)
+  assert.equal(isSynced(state, [unknownPeer], PRESYNC_NAMESPACES), false)
 })
 
 test('isSynced ignores remote states of peers it was not given', () => {
   const state = createState({ a: started, b: starting })
-  assert.equal(isSynced(state, 'full', [peerA]), true)
-  assert.equal(isSyncedWithPeer(state, 'b', NAMESPACES), false)
+  assert.equal(isSynced(state, [peerA], NAMESPACES), true)
+  assert.equal(isSyncedWithPeer(state, { peerId: 'b' }, NAMESPACES), false)
 })
