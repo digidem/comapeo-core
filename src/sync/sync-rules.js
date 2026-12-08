@@ -4,8 +4,44 @@ import { getOwn } from '../lib/get-own.js'
 
 /** @import { Namespace } from '../types.js' */
 /** @import { PeerSyncController } from './peer-sync-controller.js' */
-/** @import { SyncType } from './sync-api.js' */
+/** @import { SyncEnabledState, SyncType } from './sync-api.js' */
 /** @import { State } from './sync-state.js' */
+
+/**
+ * Decide which namespaces to sync.
+ *
+ * | Want to sync data? | Full stop requested? | Synced? | Enabled |
+ * |--------------------|----------------------|---------|---------|
+ * | no                 | no                   | no      | presync |
+ * | no                 | no                   | yes     | presync |
+ * | no                 | yes                  | no      | presync |
+ * | no                 | yes                  | yes     | none    |
+ * | yes                | no                   | no      | all     |
+ * | yes                | no                   | yes     | all     |
+ * | yes                | yes                  | no      | all     |
+ * | yes                | yes                  | yes     | none    |
+ *
+ * The table holds while the previous state is not "none". Under a full stop
+ * "none" is kept whatever is left to sync, so new peers or data don't undo it.
+ *
+ * @param {object} opts
+ * @param {boolean} opts.wantsToSyncData
+ * @param {boolean} opts.hasRequestedFullStop
+ * @param {boolean} opts.synced {@link isSynced} for the namespaces we want to sync
+ * @param {SyncEnabledState} opts.previousSyncEnabledState
+ * @returns {SyncEnabledState}
+ */
+export function getSyncEnabledState({
+  wantsToSyncData,
+  hasRequestedFullStop,
+  synced,
+  previousSyncEnabledState,
+}) {
+  if (hasRequestedFullStop && (synced || previousSyncEnabledState === 'none')) {
+    return 'none'
+  }
+  return wantsToSyncData ? 'all' : 'presync'
+}
 
 /**
  * Is the sync state "synced", e.g. is there nothing left to sync

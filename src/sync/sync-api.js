@@ -2,7 +2,11 @@ import { TypedEmitter } from 'tiny-typed-emitter'
 import WebSocket from 'ws'
 import { SyncState } from './sync-state.js'
 import { PeerSyncController } from './peer-sync-controller.js'
-import { isSynced, isSyncedWithPeer } from './sync-rules.js'
+import {
+  getSyncEnabledState,
+  isSynced,
+  isSyncedWithPeer,
+} from './sync-rules.js'
 import { Logger } from '../logger.js'
 import {
   DATA_NAMESPACES,
@@ -245,19 +249,6 @@ export class SyncApi extends TypedEmitter {
 
   /**
    * Update which namespaces are synced and the autostop timeout.
-   *
-   * The following table describes the expected behavior based on inputs.
-   *
-   * | Want to sync data? | Full stop requested? | Synced? | Enabled | Timeout |
-   * |--------------------|----------------------|---------|---------|---------|
-   * | no                 | no                   | no      | presync | off     |
-   * | no                 | no                   | yes     | presync | off     |
-   * | no                 | yes                  | no      | presync | off     |
-   * | no                 | yes                  | yes     | none    | off     |
-   * | yes                | no                   | no      | all     | off     |
-   * | yes                | no                   | yes     | all     | on      |
-   * | yes                | yes                  | no      | all     | off     |
-   * | yes                | yes                  | yes     | none    | off     |
    */
   #updateState(namespaceSyncState = this[kSyncState].getState()) {
     const dataHave = DATA_NAMESPACES.reduce(
@@ -271,47 +262,29 @@ export class SyncApi extends TypedEmitter {
     }
     this.#previousDataHave = dataHave
 
-    /** @type {SyncEnabledState} */ let syncEnabledState
-    if (this.#hasRequestedFullStop) {
-      this.#clearAutostopDataSyncTimeoutIfExists()
-      if (this.#previousSyncEnabledState === 'none') {
-        syncEnabledState = 'none'
-      } else if (
-        isSynced(
-          namespaceSyncState,
-          this.#wantsToSyncData ? 'full' : 'initial',
-          this.#peerSyncControllers
-        )
-      ) {
-        syncEnabledState = 'none'
-      } else if (this.#wantsToSyncData) {
-        syncEnabledState = 'all'
-      } else {
-        syncEnabledState = 'presync'
+    const synced = isSynced(
+      namespaceSyncState,
+      this.#wantsToSyncData ? 'full' : 'initial',
+      this.#peerSyncControllers
+    )
+
+    if (this.#wantsToSyncData && !this.#hasRequestedFullStop && synced) {
+      if (typeof this.#autostopDataSyncAfter === 'number') {
+        this.#autostopDataSyncTimeout ??= setTimeout(() => {
+          this.#wantsToSyncData = false
+          this.#updateState()
+        }, this.#autostopDataSyncAfter)
       }
-    } else if (this.#wantsToSyncData) {
-      if (
-        isSynced(
-          namespaceSyncState,
-          this.#wantsToSyncData ? 'full' : 'initial',
-          this.#peerSyncControllers
-        )
-      ) {
-        if (typeof this.#autostopDataSyncAfter === 'number') {
-          this.#autostopDataSyncTimeout ??= setTimeout(() => {
-            this.#wantsToSyncData = false
-            this.#updateState()
-          }, this.#autostopDataSyncAfter)
-        }
-      } else {
-        this.#clearAutostopDataSyncTimeoutIfExists()
-      }
-      syncEnabledState = 'all'
     } else {
       this.#clearAutostopDataSyncTimeoutIfExists()
-      syncEnabledState = 'presync'
     }
 
+    const syncEnabledState = getSyncEnabledState({
+      wantsToSyncData: this.#wantsToSyncData,
+      hasRequestedFullStop: this.#hasRequestedFullStop,
+      synced,
+      previousSyncEnabledState: this.#previousSyncEnabledState,
+    })
     if (syncEnabledState !== this.#previousSyncEnabledState) {
       this.#l.log(`Setting sync enabled state to "${syncEnabledState}"`)
     }
