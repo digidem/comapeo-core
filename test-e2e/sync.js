@@ -1024,6 +1024,11 @@ test('Sync state emitted when starting and stopping sync', async function (t) {
   const disconnect = connectPeers(managers)
   t.after(disconnect)
   await invite({ invitor, invitees, projectId })
+  // Give the invitee something to want. It never starts data sync, so stop()
+  // has no one to finish with and must stop at once.
+  await project.observation.create(valueOf(generate('observation')[0]))
+  const inviteeProject = await invitees[0].getProject(projectId)
+  await waitForSync([project, inviteeProject], 'initial')
 
   /** @type {State[]} */ const statesAfterStart = []
   states = statesAfterStart
@@ -1072,7 +1077,7 @@ test('updates sync state when peers are added', async (t) => {
     invitorProject.$sync.getState(),
     {
       initial: { isSyncEnabled: true },
-      data: { isSyncEnabled: false },
+      data: { isSyncEnabled: false, status: 'stopped' },
       remoteDeviceSyncState: {},
     },
     'data sync state is correct at start'
@@ -1086,7 +1091,7 @@ test('updates sync state when peers are added', async (t) => {
     invitorProject.$sync.getState(),
     {
       initial: { isSyncEnabled: true },
-      data: { isSyncEnabled: false },
+      data: { isSyncEnabled: false, status: 'stopped' },
       remoteDeviceSyncState: {
         [invitee.deviceId]: {
           initial: { isSyncEnabled: true, want: 0, wanted: 0 },
@@ -1148,7 +1153,7 @@ test('Correct sync state prior to data sync', async function (t) {
 
     return {
       initial: { isSyncEnabled: true },
-      data: { isSyncEnabled: false },
+      data: { isSyncEnabled: false, status: 'stopped' },
       remoteDeviceSyncState,
     }
   })
