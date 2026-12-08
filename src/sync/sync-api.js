@@ -428,7 +428,6 @@ export class SyncApi extends TypedEmitter {
 
     this.#getServerWebsocketUrls()
       .then((urls) => {
-        let hasDialled = false
         for (const url of urls) {
           const existingWebsocket = this.#serverConnections.get(url)?.websocket
           if (
@@ -465,7 +464,6 @@ export class SyncApi extends TypedEmitter {
           const protomux = replicationStream.noiseStream.userData
 
           this.#serverConnections.set(url, { websocket, protomux })
-          hasDialled = true
           websocket.once('close', () => {
             websocket.off('error', onWebsocketError)
             websocket.off('unexpected-response', onWebsocketUnexpectedResponse)
@@ -477,7 +475,7 @@ export class SyncApi extends TypedEmitter {
           })
         }
         // Starts the stall timer of a connection that is not wanted
-        if (hasDialled) this.#updateState()
+        this.#updateState()
       })
       .catch(noop)
   }
