@@ -783,13 +783,19 @@ function assertAutostopDataSyncAfterIsValid(ms) {
 /**
  * @param {import('./sync-state.js').State} state
  * @param {string} peerId
- * @returns {string} changes whenever the peer's data want or wanted changes
+ * @returns {string} changes whenever data moves between us and the peer
  */
 function getDataSyncProgress(state, peerId) {
-  return DATA_NAMESPACES.map((ns) => {
+  let progress = ''
+  for (const ns of DATA_NAMESPACES) {
     const remoteState = getOwn(state[ns].remoteStates, peerId)
-    return remoteState ? `${remoteState.want}/${remoteState.wanted}` : ''
-  }).join()
+    if (!remoteState) continue
+    // `have` only goes up, so a block sent while another becomes wanted still
+    // shows as progress
+    const { have, want, wanted } = remoteState
+    progress += `${ns}:${have}/${want}/${wanted} `
+  }
+  return progress
 }
 
 /**
