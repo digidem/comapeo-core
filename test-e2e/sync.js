@@ -971,6 +971,37 @@ test('closeConnections() keeps a connection open until every project has finishe
   )
 })
 
+test('closeConnections() finishes pre-sync with a device that has only just connected', async (t) => {
+  const pair = await createProjectPair(t)
+  const { invitor, invitee, invitorProject, inviteeProject } = pair
+  await seedProjectBlobs(invitorProject, t, { photoCount: 20, audioCount: 0 })
+  const blobIndexHave = (/** @type {MapeoProject} */ project) =>
+    project.$sync[kSyncState].getState().blobIndex.localState.have
+
+  // Synchronously, at the first state that has the invitee in it
+  const closed = new Promise((resolve) => {
+    invitorProject.$sync.on('sync-state', function onState(state) {
+      const peer = state.remoteDeviceSyncState[invitee.deviceId]
+      if (!peer) return
+      invitorProject.$sync.off('sync-state', onState)
+      assert(
+        !peer.initial.isSyncEnabled,
+        'test setup: pre-sync is not open yet'
+      )
+      resolve(invitor.closeConnections())
+    })
+  })
+  await connectThroughRelay(t, pair)
+
+  await closed
+  assert(!(await isConnected(invitor, invitee)), 'connection is closed')
+  assert.equal(
+    blobIndexHave(inviteeProject),
+    blobIndexHave(invitorProject),
+    'invitee received the pre-sync data before the connection closed'
+  )
+})
+
 test('closeConnections() closes a connection at once when nothing is left to sync', async (t) => {
   const pair = await createProjectPair(t)
   const { invitor, invitee, invitorProject, inviteeProject } = pair

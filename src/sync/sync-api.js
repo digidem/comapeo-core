@@ -258,17 +258,7 @@ export class SyncApi extends TypedEmitter {
       psc.setSyncEnabledState(
         this.#wantsToSyncData || isFinishing ? 'all' : 'presync'
       )
-      // All namespaces: isPeerFinished() skips those not open with the peer
-      const isWaiting =
-        !this.#connectionsAllowed &&
-        !isPeerFinished(namespaceSyncState, psc, NAMESPACES)
-      this.#setStallTimer(
-        protomux,
-        isWaiting
-          ? getPeerSyncActivity(namespaceSyncState, psc.peerId, NAMESPACES)
-          : undefined,
-        () => this.#updateState()
-      )
+      this.#updateClosing(protomux, psc, namespaceSyncState)
     }
 
     for (const server of this.#serverConnections.values()) {
@@ -336,6 +326,55 @@ export class SyncApi extends TypedEmitter {
   }
 
   /**
+   * While connections are not allowed, wait for a peer to finish before
+   * {@link kCanClose} lets its connection be closed. Servers are left to
+   * {@link #updateServer}.
+   *
+   * @param {import('protomux')} protomux
+   * @param {PeerSyncController} psc
+   * @param {import('./sync-state.js').State} namespaceSyncState
+   */
+  #updateClosing(protomux, psc, namespaceSyncState) {
+    const isWaiting =
+      !this.#connectionsAllowed &&
+      !this.#isFinishedWith(psc, namespaceSyncState) &&
+      ![...this.#serverConnections.values()].some(
+        (server) => server.protomux === protomux
+      )
+    this.#setStallTimer(
+      protomux,
+      isWaiting
+        ? getPeerSyncActivity(namespaceSyncState, psc.peerId, NAMESPACES)
+        : undefined,
+      () => this.#updateState()
+    )
+  }
+
+  /**
+   * Whether nothing is left to sync with a peer in the namespaces we sync
+   * with it now. The pre-sync namespaces must be open, so a peer that has only
+   * just connected is not finished.
+   *
+   * @param {PeerSyncController} psc
+   * @param {import('./sync-state.js').State} namespaceSyncState
+   * @param {object} [opts]
+   * @param {boolean} [opts.requireDataOpen] If we sync data with the peer, the
+   * data namespaces must be open too
+   */
+  #isFinishedWith(psc, namespaceSyncState, { requireDataOpen = false } = {}) {
+    const syncsData = this.#wantsToSyncData || this.#finishing.has(psc)
+    return (
+      isPeerFinished(namespaceSyncState, psc, PRESYNC_NAMESPACES, {
+        requireOpen: true,
+      }) &&
+      (!syncsData ||
+        isPeerFinished(namespaceSyncState, psc, DATA_NAMESPACES, {
+          requireOpen: requireDataOpen,
+        }))
+    )
+  }
+
+  /**
    * A server connection is wanted while data sync is on and connections are
    * allowed. Otherwise it is closed once the server is finished, or cut
    * off when its want and wanted have not changed for
@@ -351,13 +390,7 @@ export class SyncApi extends TypedEmitter {
     } else if (
       // A connection with no peer yet has not synced anything
       psc &&
-      !this.#finishing.has(psc) &&
-      isPeerFinished(
-        namespaceSyncState,
-        psc,
-        this.#wantsToSyncData ? NAMESPACES : PRESYNC_NAMESPACES,
-        { requireOpen: true }
-      )
+      this.#isFinishedWith(psc, namespaceSyncState, { requireDataOpen: true })
     ) {
       // The stall timer is left running: a dead link never answers the close
       websocket.close()
@@ -543,15 +576,15 @@ export class SyncApi extends TypedEmitter {
   }
 
   /**
-   * Whether nothing is left to sync with the peer on a connection, or nothing
-   * has moved for {@link FINISHING_STALL_TIMEOUT_MS}. Only while connections
-   * are closing.
+   * Whether a peer's connection can be closed: connections are not allowed,
+   * and nothing is left to sync with the peer or nothing has moved for
+   * {@link FINISHING_STALL_TIMEOUT_MS}.
    *
    * @param {import('protomux')} protomux
    */
   [kCanClose](protomux) {
     const waiting = this.#finishing.get(protomux)
-    return !waiting || waiting.isStalled
+    return !this.#connectionsAllowed && (!waiting || waiting.isStalled)
   }
 
   /** Whether any server connection is open, connecting or closing */
