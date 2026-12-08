@@ -1016,7 +1016,6 @@ test('data sync is still on after closing and allowing connections, unless it ha
   const clock = FakeTimers.install({ shouldAdvanceTime: true })
   t.after(() => clock.uninstall())
   const manager = createManager('test', t)
-  t.after(() => manager.closeConnections())
   const project = await manager.getProject(
     await manager.createProject({ name: 'Mapeo' })
   )
@@ -2220,11 +2219,6 @@ async function startSyncAndHoldMidTransfer(
 async function connectThroughRelay(t, { invitor, invitee }) {
   const { name, port: inviteePort } = await invitee.allowConnections()
   const { port } = await invitor.allowConnections()
-  t.after(() =>
-    Promise.all(
-      [invitor, invitee].map((m) => m.closeConnections({ graceMs: 0 }))
-    )
-  )
   const relay = await createTcpRelay(inviteePort)
   t.after(() => relay.destroy())
   invitor.connectLocalPeer({ address: '127.0.0.1', port: relay.port, name })

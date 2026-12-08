@@ -396,9 +396,6 @@ test('invite over internet is refused while connections are closed, and works on
     useTestnet: true,
   })
   const [invitor, invitee] = managers
-  t.after(() =>
-    Promise.all(managers.map((m) => m.closeConnections({ graceMs: 0 })))
-  )
 
   const projectId = await invitor.createProject({ name: 'Mapeo' })
   const project = await invitor.getProject(projectId)

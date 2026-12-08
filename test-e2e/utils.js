@@ -275,6 +275,8 @@ export async function createProjectPair(t) {
   const projectId = await invitor.createProject({ name: 'Mapeo' })
   await invite({ invitor, invitees: [invitee], projectId })
   await disconnect()
+  // Disconnecting closed connections, which is not the state an app is in
+  await Promise.all(managers.map((m) => m.allowConnections()))
   const [invitorProject, inviteeProject] = await Promise.all(
     managers.map((m) => m.getProject(projectId))
   )
@@ -320,6 +322,7 @@ export function createManager(seed, t, overrides = {}) {
     // Needed to overcome race condition in fastify
     // If tests run too quick it won't actually close
     await fastify.server.close()
+    await manager.closeConnections({ graceMs: 0 })
     await manager.close()
     await closeDirs()
   })
