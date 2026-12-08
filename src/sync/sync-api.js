@@ -3,6 +3,7 @@ import WebSocket from 'ws'
 import { SyncState } from './sync-state.js'
 import { PeerSyncController } from './peer-sync-controller.js'
 import {
+  getDataSyncActivity,
   getSyncEnabledState,
   isPeerFinished,
   isSynced,
@@ -41,6 +42,7 @@ export const kRescindFullStopRequest = Symbol('foreground')
 export const kWaitForSyncWithPeer = Symbol('wait for sync with peer')
 
 const DEFAULT_INITIAL_PEER_WAIT_MS = 2000
+const DEFAULT_STOP_AFTER_IDLE_MS = 300_000
 /** Stop waiting for a peer whose sync has made no progress for this long */
 const FINISHING_STALL_TIMEOUT_MS = 30_000
 
@@ -109,12 +111,13 @@ export class SyncApi extends TypedEmitter {
   #hasRequestedFullStop = false
   /** @type {SyncEnabledState} */
   #previousSyncEnabledState = 'none'
-  /** @type {null | number} */
-  #previousDataHave = null
-  /** @type {null | number} */
-  #autostopDataSyncAfter = null
-  /** @type {null | ReturnType<typeof setTimeout>} */
-  #autostopDataSyncTimeout = null
+  /** @type {number | false} */
+  #stopAfterIdleMs = DEFAULT_STOP_AFTER_IDLE_MS
+  #dataSyncActivity = ''
+  /** Wall clock, because timers do not run while a phone is suspended */
+  #lastActivityAt = 0
+  /** @type {undefined | ReturnType<typeof setTimeout>} */
+  #idleTimer
   /** @type {Map<import('protomux'), Set<Buffer>>} */
   #pendingDiscoveryKeys = new Map()
   #l
@@ -245,19 +248,23 @@ export class SyncApi extends TypedEmitter {
   }
 
   /**
-   * Update which namespaces are synced and the autostop timeout.
+   * Update which namespaces are synced, and stop data sync if it has been idle.
    */
   #updateState(namespaceSyncState = this[kSyncState].getState()) {
-    const dataHave = DATA_NAMESPACES.reduce(
-      (total, namespace) =>
-        total + namespaceSyncState[namespace].localState.have,
-      0
-    )
-    const hasReceivedNewData = dataHave !== this.#previousDataHave
-    if (hasReceivedNewData) {
-      this.#clearAutostopDataSyncTimeoutIfExists()
+    const now = Date.now()
+    const activity = getDataSyncActivity(namespaceSyncState)
+    // Last activity in the future means the clock was set back
+    if (activity !== this.#dataSyncActivity || this.#lastActivityAt > now) {
+      this.#dataSyncActivity = activity
+      this.#lastActivityAt = now
     }
-    this.#previousDataHave = dataHave
+    clearTimeout(this.#idleTimer)
+    if (this.#wantsToSyncData && this.#stopAfterIdleMs !== false) {
+      const remainingMs = this.#lastActivityAt + this.#stopAfterIdleMs - now
+      if (remainingMs <= 0) return this.stop()
+      this.#idleTimer = setTimeout(() => this.#updateState(), remainingMs)
+      this.#idleTimer.unref()
+    }
 
     const synced = isSynced(
       namespaceSyncState,
@@ -271,17 +278,6 @@ export class SyncApi extends TypedEmitter {
       synced,
       previousSyncEnabledState: this.#previousSyncEnabledState,
     })
-
-    if (syncEnabledState === 'all' && synced) {
-      if (typeof this.#autostopDataSyncAfter === 'number') {
-        this.#autostopDataSyncTimeout ??= setTimeout(() => {
-          this.#wantsToSyncData = false
-          this.#updateState()
-        }, this.#autostopDataSyncAfter)
-      }
-    } else {
-      this.#clearAutostopDataSyncTimeoutIfExists()
-    }
 
     if (syncEnabledState !== this.#previousSyncEnabledState) {
       this.#l.log(`Setting sync enabled state to "${syncEnabledState}"`)
@@ -413,23 +409,33 @@ export class SyncApi extends TypedEmitter {
   }
 
   /**
-   * Start syncing data cores.
+   * Start syncing data cores. Data sync stops by itself, as if {@link stop}
+   * was called, once there has been no data sync activity for
+   * `stopAfterIdleMs`. Activity is this method being called, a peer
+   * connecting, or data being added or moving in either direction.
    *
    * If the app is backgrounded and sync has already completed, this will do
    * nothing until the app is foregrounded.
    *
    * @param {object} [options]
-   * @param {null | number} [options.autostopDataSyncAfter] If no data sync
-   * happens after this duration in milliseconds, sync will be automatically
-   * stopped as if {@link stop} was called.
+   * @param {number | false} [options.stopAfterIdleMs] Milliseconds without
+   * data sync activity before data sync stops, or `false` to never stop.
+   * Defaults to 5 minutes, and is set by every call.
+   * @param {null | number} [options.autostopDataSyncAfter] Deprecated: use
+   * `stopAfterIdleMs`, with `false` in place of `null`.
    */
-  start({ autostopDataSyncAfter } = {}) {
-    this.#wantsToSyncData = true
-    if (autostopDataSyncAfter === undefined) {
-      this.#updateState()
-    } else {
-      this.setAutostopDataSyncTimeout(autostopDataSyncAfter)
+  start({ stopAfterIdleMs, autostopDataSyncAfter } = {}) {
+    if (stopAfterIdleMs === undefined) {
+      stopAfterIdleMs =
+        autostopDataSyncAfter === undefined
+          ? DEFAULT_STOP_AFTER_IDLE_MS
+          : autostopDataSyncAfter ?? false
     }
+    assertStopAfterIdleMsIsValid(stopAfterIdleMs)
+    this.#stopAfterIdleMs = stopAfterIdleMs
+    this.#lastActivityAt = Date.now()
+    this.#wantsToSyncData = true
+    this.#updateState()
   }
 
   /**
@@ -461,15 +467,11 @@ export class SyncApi extends TypedEmitter {
   }
 
   /**
-   * @param {null | number} autostopDataSyncAfter
+   * @deprecated Does nothing. Pass `stopAfterIdleMs` to {@link start}.
+   * @param {null | number} _autostopDataSyncAfter
    * @returns {void}
    */
-  setAutostopDataSyncTimeout(autostopDataSyncAfter) {
-    assertAutostopDataSyncAfterIsValid(autostopDataSyncAfter)
-    this.#clearAutostopDataSyncTimeoutIfExists()
-    this.#autostopDataSyncAfter = autostopDataSyncAfter
-    this.#updateState()
-  }
+  setAutostopDataSyncTimeout(_autostopDataSyncAfter) {}
 
   /**
    * Wait until nothing is left to sync with the connected peers. Rejects with
@@ -613,13 +615,6 @@ export class SyncApi extends TypedEmitter {
     })
   }
 
-  #clearAutostopDataSyncTimeoutIfExists() {
-    if (this.#autostopDataSyncTimeout) {
-      clearTimeout(this.#autostopDataSyncTimeout)
-      this.#autostopDataSyncTimeout = null
-    }
-  }
-
   /**
    * Bound to `this`
    *
@@ -652,6 +647,7 @@ export class SyncApi extends TypedEmitter {
     // Add peer to all core states (via namespace sync states)
     this[kSyncState].addPeer(peerSyncController.peerId)
 
+    this.#lastActivityAt = Date.now()
     this.#updateState()
 
     const peerQueue = this.#pendingDiscoveryKeys.get(protomux)
@@ -770,11 +766,11 @@ export class SyncApi extends TypedEmitter {
 }
 
 /**
- * @param {null | number} ms
+ * @param {number | false} ms
  * @returns {void}
  */
-function assertAutostopDataSyncAfterIsValid(ms) {
-  if (ms === null) return
+function assertStopAfterIdleMsIsValid(ms) {
+  if (ms === false) return
   if (!(ms > 0 && ms <= 2 ** 31 - 1 && Number.isSafeInteger(ms))) {
     throw new AutoStopTimeoutError()
   }
