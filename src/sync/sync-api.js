@@ -4,6 +4,7 @@ import { SyncState } from './sync-state.js'
 import { PeerSyncController } from './peer-sync-controller.js'
 import {
   getDataSyncActivity,
+  getPeerDataSyncActivity,
   getSyncEnabledState,
   isPeerFinished,
   isSynced,
@@ -26,7 +27,6 @@ import {
   PeerDisconnectedError,
 } from '../errors.js'
 import { peerIdFromNoise } from '../lib/noise-secret-stream-helpers.js'
-import { getOwn } from '../lib/get-own.js'
 import { noop } from '../utils.js'
 import { defaultMakeWebsocket } from '../lib/server-request.js'
 
@@ -331,7 +331,7 @@ export class SyncApi extends TypedEmitter {
       this.#stopFinishing(psc)
       return false
     }
-    const progress = getDataSyncProgress(namespaceSyncState, psc.peerId)
+    const progress = getPeerDataSyncActivity(namespaceSyncState, psc.peerId)
     const finishing = this.#finishing.get(psc)
     if (finishing?.progress === progress) return true
     clearTimeout(finishing?.stallTimer)
@@ -787,24 +787,6 @@ function assertStopAfterIdleMsIsValid(ms) {
   if (!(ms > 0 && ms <= 2 ** 31 - 1 && Number.isSafeInteger(ms))) {
     throw new AutoStopTimeoutError()
   }
-}
-
-/**
- * @param {import('./sync-state.js').State} state
- * @param {string} peerId
- * @returns {string} changes whenever data moves between us and the peer
- */
-function getDataSyncProgress(state, peerId) {
-  let progress = ''
-  for (const ns of DATA_NAMESPACES) {
-    const remoteState = getOwn(state[ns].remoteStates, peerId)
-    if (!remoteState) continue
-    // `have` only goes up, so a block sent while another becomes wanted still
-    // shows as progress
-    const { have, want, wanted } = remoteState
-    progress += `${ns}:${have}/${want}/${wanted} `
-  }
-  return progress
 }
 
 /**

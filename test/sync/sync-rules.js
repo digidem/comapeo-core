@@ -7,6 +7,7 @@ import {
 } from '../../src/constants.js'
 import {
   getDataSyncActivity,
+  getPeerDataSyncActivity,
   getSyncEnabledState,
   isPeerFinished,
   isSynced,
@@ -274,4 +275,32 @@ test('getDataSyncActivity tells peers apart', () => {
   assert.notEqual(aWants, bWants)
   const onlyA = getDataSyncActivity(createState({ a: wanting }))
   assert.notEqual(aWants, onlyA, 'changes when a peer disconnects')
+})
+
+test("getPeerDataSyncActivity changes with one peer's want and wanted, in data namespaces only", () => {
+  const peers = { a: started, b: started }
+  const before = getPeerDataSyncActivity(createState(peers), 'a')
+  for (const ns of NAMESPACES) {
+    const isData = DATA_NAMESPACES.includes(ns)
+    /** @type {Array<[string, (nsState: State[Namespace]) => void, boolean]>} */
+    const table = [
+      ['want', (s) => (s.remoteStates.a = { ...started, want: 1 }), isData],
+      ['wanted', (s) => (s.remoteStates.a = { ...started, wanted: 1 }), isData],
+      ['our have', (s) => (s.localState.have = 2), false],
+      [
+        'another peer want',
+        (s) => (s.remoteStates.b = { ...started, want: 1 }),
+        false,
+      ],
+    ]
+    for (const [what, change, expected] of table) {
+      const state = createState(peers)
+      change(state[ns])
+      assert.equal(
+        getPeerDataSyncActivity(state, 'a') !== before,
+        expected,
+        `${what} in ${ns}`
+      )
+    }
+  }
 })
