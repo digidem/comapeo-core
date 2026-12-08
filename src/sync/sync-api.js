@@ -4,7 +4,7 @@ import { SyncState } from './sync-state.js'
 import { PeerSyncController } from './peer-sync-controller.js'
 import {
   getDataSyncActivity,
-  getPeerDataSyncActivity,
+  getPeerSyncActivity,
   getSyncEnabledState,
   isPeerFinished,
   isSynced,
@@ -331,7 +331,11 @@ export class SyncApi extends TypedEmitter {
       this.#stopFinishing(psc)
       return false
     }
-    const progress = getPeerDataSyncActivity(namespaceSyncState, psc.peerId)
+    const progress = getPeerSyncActivity(
+      namespaceSyncState,
+      psc.peerId,
+      DATA_NAMESPACES
+    )
     const finishing = this.#finishing.get(psc)
     if (finishing?.progress === progress) return true
     clearTimeout(finishing?.stallTimer)
