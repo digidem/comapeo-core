@@ -391,9 +391,9 @@ test('Sync project and export tracks and observations to zip stream', async (t) 
 
   const project = await invitee.getProject(projectId)
 
-  project.$sync.start({ autostopDataSyncAfter: 10_000 })
+  project.$sync.start({ stopAfterIdleMs: 10_000 })
 
-  invitorProject.$sync.start({ autostopDataSyncAfter: 10_000 })
+  invitorProject.$sync.start({ stopAfterIdleMs: 10_000 })
 
   await waitForSync([invitorProject, project], 'full')
 

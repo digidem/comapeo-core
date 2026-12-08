@@ -1,12 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import * as fs from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { pEvent } from 'p-event'
 import { setTimeout as delay } from 'timers/promises'
 import { request } from 'undici'
 import FakeTimers from '@sinonjs/fake-timers'
-import Fastify from 'fastify'
 import { map } from 'iterpal'
 import {
   connectPeers,
@@ -24,7 +22,6 @@ import { connectProjectsControllably } from './controllable-wire.js'
 import { kCoreManager } from '../src/mapeo-project.js'
 import { getKeys } from '../test/helpers/core-manager.js'
 import { NAMESPACES, PRESYNC_NAMESPACES } from '../src/constants.js'
-import { FastifyController } from '../src/fastify-controller.js'
 import { generate } from '@mapeo/mock-data'
 import { valueOf } from '../src/utils.js'
 import pTimeout from 'p-timeout'
@@ -967,238 +964,258 @@ test('starting sync again after dropping a stalled peer resumes downloading', as
   )
 })
 
-test('auto-stop', async (t) => {
+test('data sync stops once it has been idle, and new data restarts the countdown', async (t) => {
   const clock = FakeTimers.install({ shouldAdvanceTime: true })
   t.after(() => clock.uninstall())
 
-  const invitor = createManager('invitor', t)
-
-  const fastify = Fastify()
-  const fastifyController = new FastifyController({ fastify })
-  t.after(() => fastifyController.stop())
-  const invitee = createManager('invitee', t, { fastify })
-
-  const managers = [invitor, invitee]
-
-  await Promise.all([
-    invitor.setDeviceInfo({ name: 'invitor', deviceType: 'mobile' }),
-    invitee.setDeviceInfo({ name: 'invitee', deviceType: 'mobile' }),
-    fastifyController.start(),
-  ])
-  t.after(() => fastifyController.stop())
-
-  const disconnect = connectPeers(managers)
+  const { invitor, invitee, invitorProject, inviteeProject } =
+    await createProjectPair(t)
+  const projects = [invitorProject, inviteeProject]
+  const disconnect = connectPeers([invitor, invitee])
   t.after(disconnect)
 
-  const projectId = await invitor.createProject({ name: 'mapeo' })
-  await invite({ invitor, invitees: [invitee], projectId })
-
-  const projects = await Promise.all(
-    managers.map((m) => m.getProject(projectId))
-  )
-  const [invitorProject, inviteeProject] = projects
-
-  const generatedObservations = generate('observation', { count: 2 })
-
-  invitorProject.$sync.start({ autostopDataSyncAfter: 10_000 })
-  inviteeProject.$sync.start({ autostopDataSyncAfter: 10_000 })
-
-  assert(
-    invitorProject.$sync.getState().data.isSyncEnabled,
-    "invitor hasn't auto-stopped yet"
-  )
-  assert(
-    inviteeProject.$sync.getState().data.isSyncEnabled,
-    "invitee hasn't auto-stopped yet"
-  )
-
-  const observation1 = await invitorProject.observation.create(
-    valueOf(generatedObservations[0])
-  )
+  for (const project of projects) {
+    project.$sync.start({ stopAfterIdleMs: 10_000 })
+  }
   await waitForSync(projects, 'full')
-  assert(
-    await inviteeProject.observation.getByDocId(observation1.docId),
-    'invitee receives doc'
-  )
-
   await clock.tickAsync(9000)
 
-  const fixturePath = new URL(
-    '../test/fixtures/images/02-digidem-logo.jpg',
-    import.meta.url
-  ).pathname
-  const blob = await invitorProject.$blobs.create(
-    { original: fixturePath },
-    { mimeType: 'image/jpeg' }
-  )
-  await waitForSync(projects, 'full')
-  const blobUrl = await inviteeProject.$blobs.getUrl({
-    ...blob,
-    variant: 'original',
-  })
-  const response = await request(blobUrl, { reset: true })
-  assert.equal(response.statusCode, 200)
-  assert.deepEqual(
-    Buffer.from(await response.body.arrayBuffer()),
-    await fs.readFile(fixturePath),
-    'invitee receives blob'
-  )
-
-  await clock.tickAsync(9000)
-
-  assert(
-    invitorProject.$sync.getState().data.isSyncEnabled,
-    "invitor hasn't auto-stopped yet because the timer has been restarted"
-  )
-  assert(
-    inviteeProject.$sync.getState().data.isSyncEnabled,
-    "invitee hasn't auto-stopped yet because the timer has been restarted"
-  )
-
-  let invitorProjectOnSyncDisabled = pEvent(
-    invitorProject.$sync,
-    'sync-state',
-    ({ data: { isSyncEnabled } }) => !isSyncEnabled
-  )
-  const inviteeProjectOnSyncDisabled = pEvent(
-    inviteeProject.$sync,
-    'sync-state',
-    ({ data: { isSyncEnabled } }) => !isSyncEnabled
-  )
-
-  clock.tick(2000)
-
-  await Promise.all([
-    invitorProjectOnSyncDisabled,
-    inviteeProjectOnSyncDisabled,
-  ])
-  assert(
-    !invitorProject.$sync.getState().data.isSyncEnabled,
-    'invitor has auto-stopped'
-  )
-  assert(
-    !inviteeProject.$sync.getState().data.isSyncEnabled,
-    'invitee has auto-stopped'
-  )
-
-  invitorProject.$sync.setAutostopDataSyncTimeout(20_000)
-  assert(
-    !invitorProject.$sync.getState().data.isSyncEnabled,
-    'invitor is still stopped'
-  )
-
-  invitorProject.$sync.start()
-  inviteeProject.$sync.start()
-
-  const observation2 = await invitorProject.observation.create(
-    valueOf(generatedObservations[1])
-  )
-  await waitForSync(projects, 'full')
-  assert(
-    await inviteeProject.observation.getByDocId(observation2.docId),
-    'invitee receives doc'
-  )
-
-  await clock.tickAsync(19_000)
-
-  assert(
-    invitorProject.$sync.getState().data.isSyncEnabled,
-    "invitor hasn't auto-stopped"
-  )
-
-  invitorProjectOnSyncDisabled = pEvent(
-    invitorProject.$sync,
-    'sync-state',
-    ({ data: { isSyncEnabled } }) => !isSyncEnabled
-  )
-
-  clock.tick(2_000)
-
-  await invitorProjectOnSyncDisabled
-  assert(
-    !invitorProject.$sync.getState().data.isSyncEnabled,
-    'invitor has auto-stopped'
-  )
-
-  invitorProject.$sync.start({ autostopDataSyncAfter: 999_999 })
-  invitorProject.$sync.setAutostopDataSyncTimeout(20_000)
-
-  assert(
-    invitorProject.$sync.getState().data.isSyncEnabled,
-    'invitor has not yet auto-stopped'
-  )
-
-  invitorProjectOnSyncDisabled = pEvent(
-    invitorProject.$sync,
-    'sync-state',
-    ({ data: { isSyncEnabled } }) => !isSyncEnabled
-  )
-  clock.tick(21_000)
-  await invitorProjectOnSyncDisabled
-
-  assert(
-    !invitorProject.$sync.getState().data.isSyncEnabled,
-    'invitor has auto-stopped'
-  )
-})
-
-test('disabling auto-stop timeout', async (t) => {
-  const clock = FakeTimers.install({ shouldAdvanceTime: true })
-  t.after(() => clock.uninstall())
-
-  const managers = await createManagers(2, t)
-  const [invitor, ...invitees] = managers
-
-  const disconnect = connectPeers(managers)
-  t.after(disconnect)
-
-  const projectId = await invitor.createProject({ name: 'mapeo' })
-  await invite({ invitor, invitees, projectId })
-
-  const projects = await Promise.all(
-    managers.map((m) => m.getProject(projectId))
-  )
-  const [invitorProject, inviteeProject] = projects
-
-  invitorProject.$sync.start({ autostopDataSyncAfter: 10_000 })
-  invitorProject.$sync.setAutostopDataSyncTimeout(null)
-
-  inviteeProject.$sync.start()
-
-  assert(
-    invitorProject.$sync.getState().data.isSyncEnabled,
-    "invitor hasn't auto-stopped yet"
-  )
-
-  const observation1 = await invitorProject.observation.create(
+  const observation = await invitorProject.observation.create(
     valueOf(generate('observation')[0])
   )
   await waitForSync(projects, 'full')
   assert(
-    await inviteeProject.observation.getByDocId(observation1.docId),
+    await inviteeProject.observation.getByDocId(observation.docId),
     'invitee receives doc'
   )
+  await clock.tickAsync(9000)
+  for (const project of projects) {
+    assert.equal(
+      project.$sync.getState().data.status,
+      'syncing',
+      'still syncing 18 s after starting, 9 s after the new data'
+    )
+  }
 
+  await clock.tickAsync(2000)
+  await Promise.all(projects.map(waitForSyncStopped))
+
+  invitorProject.$sync.start({ stopAfterIdleMs: 20_000 })
+  await clock.tickAsync(19_000)
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'syncing',
+    'starting again restarts the countdown with the new time'
+  )
+  await clock.tickAsync(2000)
+  await waitForSyncStopped(invitorProject)
+})
+
+for (const deviceWithData of /** @type {const} */ (['starter', 'other'])) {
+  test(`data sync stops once idle when the other device never starts it (${deviceWithData} device has the data)`, async (t) => {
+    const clock = FakeTimers.install({ shouldAdvanceTime: true })
+    t.after(() => clock.uninstall())
+
+    const { invitor, invitee, invitorProject, inviteeProject } =
+      await createProjectPair(t)
+    const projectWithData =
+      deviceWithData === 'starter' ? invitorProject : inviteeProject
+    await projectWithData.observation.create(
+      valueOf(generate('observation')[0])
+    )
+    const disconnect = connectPeers([invitor, invitee])
+    t.after(disconnect)
+    await waitForSync([invitorProject, inviteeProject], 'initial')
+
+    const outstanding = waitForDataOutstanding(invitorProject, invitee.deviceId)
+    invitorProject.$sync.start({ stopAfterIdleMs: 10_000 })
+    await outstanding
+    await clock.tickAsync(8000)
+    assert.equal(
+      invitorProject.$sync.getState().data.status,
+      'syncing',
+      'still syncing before the idle time'
+    )
+
+    await clock.tickAsync(4000)
+    assert.equal(
+      invitorProject.$sync.getState().data.status,
+      'stopped',
+      'stopped at the idle time, with no data transfer to finish'
+    )
+    const { data } =
+      invitorProject.$sync.getState().remoteDeviceSyncState[invitee.deviceId]
+    assert(
+      deviceWithData === 'starter' ? data.want > 0 : data.wanted > 0,
+      'data is still outstanding, so the devices never became synced'
+    )
+  })
+}
+
+test('data sync stops after 5 minutes idle by default, with nobody connected', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+  const project = await createProject(t)
+
+  project.$sync.start()
+  await clock.tickAsync(299_000)
+  assert.equal(project.$sync.getState().data.status, 'syncing')
+  await clock.tickAsync(2000)
+  assert.equal(project.$sync.getState().data.status, 'stopped')
+})
+
+test('data sync never stops by itself with stopAfterIdleMs: false', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+  const project = await createProject(t)
+
+  project.$sync.start({ stopAfterIdleMs: false })
   await clock.tickAsync(999_999_999)
+  assert.equal(project.$sync.getState().data.status, 'syncing')
+})
+
+test('a peer connecting restarts the idle countdown', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const { invitor, invitee, invitorProject, inviteeProject } =
+    await createProjectPair(t)
+  const observation = await invitorProject.observation.create(
+    valueOf(generate('observation')[0])
+  )
+  invitorProject.$sync.start({ stopAfterIdleMs: 60_000 })
+  inviteeProject.$sync.start({ stopAfterIdleMs: false })
+  await clock.tickAsync(55_000)
+
+  const disconnect = connectPeers([invitor, invitee])
+  t.after(disconnect)
+  await waitForSync([invitorProject, inviteeProject], 'full')
   assert(
-    invitorProject.$sync.getState().data.isSyncEnabled,
-    "invitor still hasn't auto-stopped"
+    await inviteeProject.observation.getByDocId(observation.docId),
+    'a peer that connects just before the idle time is served'
+  )
+  await clock.tickAsync(10_000)
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'syncing',
+    'still syncing after the idle time counted from start()'
+  )
+
+  await clock.tickAsync(60_000)
+  await waitForSyncStopped(invitorProject)
+})
+
+test('idle is measured by the wall clock, and presync activity does not count', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+  const project = await createProject(t)
+
+  project.$sync.start({ stopAfterIdleMs: 3_600_000 })
+  // As if the device was suspended: the clock moves on and no timer fires
+  clock.setSystemTime(Date.now() + 3_600_001)
+  assert.equal(project.$sync.getState().data.status, 'syncing')
+
+  await project.field.create(valueOf(generate('field')[0]))
+  await waitForSyncStopped(project)
+})
+
+test('data added once the idle time has passed, before sync has stopped, restarts the countdown', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+  const project = await createProject(t)
+
+  project.$sync.start({ stopAfterIdleMs: 3_600_000 })
+  await clock.tickAsync(1000)
+  clock.setSystemTime(Date.now() + 3_600_000)
+
+  const stateUpdated = pEvent(project.$sync, 'sync-state')
+  await project.observation.create(valueOf(generate('observation')[0]))
+  await stateUpdated
+  assert.equal(project.$sync.getState().data.status, 'syncing')
+})
+
+test('data sync still stops once idle after the clock is set back', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+  const project = await createProject(t)
+
+  project.$sync.start({ stopAfterIdleMs: 10_000 })
+  clock.setSystemTime(Date.now() - 3_600_000)
+  await clock.tickAsync(21_000)
+  assert.equal(project.$sync.getState().data.status, 'stopped')
+})
+
+test('idle stop finishes with a peer that is mid data transfer', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const pair = await createProjectPair(t)
+  const { invitorProject } = pair
+  await seedProjectBlobs(invitorProject, t, { photoCount: 20, audioCount: 0 })
+  await startSyncAndHoldMidTransfer(t, pair, { want: true })
+
+  invitorProject.$sync.start({ stopAfterIdleMs: 10_000 })
+  await clock.tickAsync(8000)
+  assert.equal(invitorProject.$sync.getState().data.status, 'syncing')
+
+  await clock.tickAsync(5000)
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
+    'idle, and finishing with the invitee before stopping'
+  )
+
+  // Past the 30 s that a stopped side waits for a peer making no progress
+  await clock.tickAsync(40_000)
+  await waitForSyncStopped(invitorProject)
+})
+
+test('deprecated autostopDataSyncAfter and setAutostopDataSyncTimeout', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+  const project = await createProject(t)
+
+  project.$sync.start({ autostopDataSyncAfter: 10_000 })
+  await clock.tickAsync(9000)
+  assert.equal(project.$sync.getState().data.status, 'syncing')
+  await clock.tickAsync(2000)
+  assert.equal(
+    project.$sync.getState().data.status,
+    'stopped',
+    'a number is read as stopAfterIdleMs'
+  )
+
+  project.$sync.start({ autostopDataSyncAfter: null })
+  project.$sync.setAutostopDataSyncTimeout(10_000)
+  await clock.tickAsync(999_999_999)
+  assert.equal(
+    project.$sync.getState().data.status,
+    'syncing',
+    'null is read as false, and setAutostopDataSyncTimeout() does nothing'
+  )
+
+  project.$sync.start({ stopAfterIdleMs: 10_000, autostopDataSyncAfter: null })
+  await clock.tickAsync(11_000)
+  assert.equal(
+    project.$sync.getState().data.status,
+    'stopped',
+    'stopAfterIdleMs wins when both are given'
   )
 })
 
-test('validates auto-stop timeouts', async (t) => {
-  const manager = await createManager('test', t)
-  const projectId = await manager.createProject({ name: 'foo' })
-  const project = await manager.getProject(projectId)
+test('validates stopAfterIdleMs', async (t) => {
+  const project = await createProject(t)
 
   const invalid = [-Infinity, 0, 1.23, 2 ** 31, Infinity]
-  for (const autostopDataSyncAfter of invalid) {
-    assert.throws(() => {
-      project.$sync.start({ autostopDataSyncAfter })
-    })
-    assert.throws(() => {
-      project.$sync.setAutostopDataSyncTimeout(autostopDataSyncAfter)
-    })
+  for (const ms of invalid) {
+    for (const options of [
+      { stopAfterIdleMs: ms },
+      { autostopDataSyncAfter: ms },
+    ]) {
+      assert.throws(() => project.$sync.start(options), {
+        code: 'AUTO_STOP_TIMEOUT_ERROR',
+      })
+    }
   }
 
   assert(!project.$sync.getState().data.isSyncEnabled, 'sync is not enabled')
@@ -2115,6 +2132,32 @@ async function waitForDataTransfer(project, peerId, { want, wanted }) {
     filter: isMidTransfer,
     timeout: 10_000,
   })
+}
+
+/**
+ * Wait until we and a peer know of data that one wants from the other.
+ *
+ * @param {MapeoProject} project
+ * @param {string} peerId
+ */
+async function waitForDataOutstanding(project, peerId) {
+  await pEvent(project.$sync[kSyncState], 'update', {
+    filter: () => {
+      const data = project.$sync.getState().remoteDeviceSyncState[peerId]?.data
+      return Boolean(data && (data.want > 0 || data.wanted > 0))
+    },
+    timeout: 10_000,
+  })
+}
+
+/**
+ * A project on a device with no peers
+ *
+ * @param {import('node:test').TestContext} t
+ */
+async function createProject(t) {
+  const manager = createManager('test', t)
+  return manager.getProject(await manager.createProject({ name: 'Mapeo' }))
 }
 
 /**
