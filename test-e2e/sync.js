@@ -1027,9 +1027,8 @@ for (const deviceWithData of /** @type {const} */ (['starter', 'other'])) {
     t.after(disconnect)
     await waitForSync([invitorProject, inviteeProject], 'initial')
 
-    const outstanding = waitForDataOutstanding(invitorProject, invitee.deviceId)
+    await waitForDataOutstanding(invitorProject, invitee.deviceId)
     invitorProject.$sync.start({ stopAfterIdleMs: 10_000 })
-    await outstanding
     await clock.tickAsync(8000)
     assert.equal(
       invitorProject.$sync.getState().data.status,
@@ -2141,11 +2140,13 @@ async function waitForDataTransfer(project, peerId, { want, wanted }) {
  * @param {string} peerId
  */
 async function waitForDataOutstanding(project, peerId) {
+  const isOutstanding = () => {
+    const data = project.$sync.getState().remoteDeviceSyncState[peerId]?.data
+    return Boolean(data && (data.want > 0 || data.wanted > 0))
+  }
+  if (isOutstanding()) return
   await pEvent(project.$sync[kSyncState], 'update', {
-    filter: () => {
-      const data = project.$sync.getState().remoteDeviceSyncState[peerId]?.data
-      return Boolean(data && (data.want > 0 || data.wanted > 0))
-    },
+    filter: isOutstanding,
     timeout: 10_000,
   })
 }
