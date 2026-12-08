@@ -328,7 +328,7 @@ export class SyncApi extends TypedEmitter {
       !psc.isReplicatingData ||
       isPeerFinished(namespaceSyncState, psc, DATA_NAMESPACES)
     ) {
-      this.#stopFinishing(psc)
+      this.#setStallTimer(psc, undefined)
       return false
     }
     const progress = getPeerSyncActivity(
@@ -336,24 +336,35 @@ export class SyncApi extends TypedEmitter {
       psc.peerId,
       DATA_NAMESPACES
     )
-    const finishing = this.#finishing.get(psc)
-    if (finishing?.progress === progress) return true
-    clearTimeout(finishing?.stallTimer)
-    const stallTimer = setTimeout(() => {
+    this.#setStallTimer(psc, progress, () => {
       this.#l.log('No data sync progress with %S, stopping', psc.peerId)
       // Closes its data namespaces, so the update releases it
       psc.setSyncEnabledState('presync')
       this.#updateState()
-    }, FINISHING_STALL_TIMEOUT_MS)
-    stallTimer.unref()
-    this.#finishing.set(psc, { progress, stallTimer })
+    })
     return true
   }
 
-  /** @param {PeerSyncController} psc */
-  #stopFinishing(psc) {
-    clearTimeout(this.#finishing.get(psc)?.stallTimer)
-    this.#finishing.delete(psc)
+  /**
+   * Keep one timer for something we are waiting on, restarted whenever
+   * `progress` changes, that calls `onStall` when it has not changed for
+   * {@link FINISHING_STALL_TIMEOUT_MS}.
+   *
+   * @param {PeerSyncController} key
+   * @param {string | undefined} progress `undefined` if we are not waiting
+   * @param {() => void} [onStall]
+   */
+  #setStallTimer(key, progress, onStall = noop) {
+    const finishing = this.#finishing.get(key)
+    if (finishing?.progress === progress) return
+    clearTimeout(finishing?.stallTimer)
+    if (progress === undefined) {
+      this.#finishing.delete(key)
+      return
+    }
+    const stallTimer = setTimeout(onStall, FINISHING_STALL_TIMEOUT_MS)
+    stallTimer.unref()
+    this.#finishing.set(key, { progress, stallTimer })
   }
 
   /**
@@ -693,7 +704,7 @@ export class SyncApi extends TypedEmitter {
       return
     }
     psc.dispose()
-    this.#stopFinishing(psc)
+    this.#setStallTimer(psc, undefined)
     this.#peerSyncControllers.delete(protomux)
     this.#pendingDiscoveryKeys.delete(protomux)
     // State is per device, so keep it while another connection to it is open
