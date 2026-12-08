@@ -35,14 +35,7 @@ function createState(remoteStates = {}) {
   }))
 }
 
-/** @type {Record<Namespace, SyncCapability>} */
-const allowed = {
-  auth: 'allowed',
-  config: 'allowed',
-  data: 'allowed',
-  blobIndex: 'allowed',
-  blob: 'allowed',
-}
+const allowed = createMap(NAMESPACES, /** @type {SyncCapability} */ ('allowed'))
 
 /**
  * @param {string} peerId
@@ -162,6 +155,18 @@ test('a blocked namespace is skipped by isSynced and not by isSyncedWithPeer', (
   assert.equal(isSynced(state, 'full', [peerA]), false)
   assert.equal(isSynced(state, 'full', [blockedPeer]), true)
   assert.equal(isSyncedWithPeer(state, 'a', NAMESPACES), false)
+})
+
+test('a namespace of unknown capability is not skipped by isSynced', () => {
+  const unknownPeer = createPeer(
+    'a',
+    createMap(NAMESPACES, /** @type {SyncCapability} */ ('unknown'))
+  )
+  assert.equal(isSynced(createState(), 'initial', [unknownPeer]), false)
+  const state = createState({ a: started })
+  assert.equal(isSynced(state, 'initial', [unknownPeer]), true)
+  state.auth.remoteStates.a = starting
+  assert.equal(isSynced(state, 'initial', [unknownPeer]), false)
 })
 
 test('isSynced ignores remote states of peers it was not given', () => {
