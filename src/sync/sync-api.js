@@ -103,11 +103,12 @@ export class SyncApi extends TypedEmitter {
   #pscByPeerId = new Map()
   #wantsToSyncData = false
   /**
-   * Peers still finishing data sync after {@link stop}
-   * @type {Map<PeerSyncController, { progress: string, stallTimer: ReturnType<typeof setTimeout> }>}
+   * What we are waiting on to finish, each with one timer that fires when it
+   * has stalled: peers still syncing data after {@link stop}, and server
+   * connections to close once the server is finished.
+   * @type {Map<PeerSyncController | WebSocket, { progress: string, stallTimer: ReturnType<typeof setTimeout> }>}
    */
   #finishing = new Map()
-  #wantsToConnectToServers = false
   #hasRequestedFullStop = false
   /** @type {SyncEnabledState} */
   #previousSyncEnabledState = 'none'
@@ -123,8 +124,8 @@ export class SyncApi extends TypedEmitter {
   #l
   #getServerWebsocketUrls
   #getReplicationStream
-  /** @type {Map<string, WebSocket>} */
-  #serverWebsockets = new Map()
+  /** @type {Map<string, { websocket: WebSocket, protomux: import('protomux') }>} */
+  #serverConnections = new Map()
   #makeWebsocket
 
   /**
@@ -230,7 +231,7 @@ export class SyncApi extends TypedEmitter {
    * @returns {State}
    */
   #getState(namespaceSyncState) {
-    const isStopping = this.#finishing.size > 0
+    const isStopping = this.#isStopping()
     /** @type {State['data']['status']} */
     let status = 'stopped'
     if (isStopping) status = 'stopping'
@@ -281,9 +282,16 @@ export class SyncApi extends TypedEmitter {
 
     // A finishing peer must not latch a full stop, or start() would cut it off
     this.#previousSyncEnabledState =
-      syncEnabledState === 'none' && this.#finishing.size > 0
+      syncEnabledState === 'none' && this.#isStopping()
         ? 'presync'
         : syncEnabledState
+
+    // What a server that is no longer wanted is still replicating
+    const serverNamespaces =
+      syncEnabledState === 'none' ? [] : PRESYNC_NAMESPACES
+    for (const server of this.#serverConnections.values()) {
+      this.#updateServer(server, namespaceSyncState, serverNamespaces)
+    }
 
     this.emit('sync-state', this.#getState(namespaceSyncState))
   }
@@ -346,11 +354,43 @@ export class SyncApi extends TypedEmitter {
   }
 
   /**
+   * A server connection is wanted while data sync is on, and while the server
+   * is finishing after {@link stop}. After that it is closed once the server
+   * is finished in the namespaces it is replicating, or its want and wanted
+   * there have not changed for {@link FINISHING_STALL_TIMEOUT_MS}.
+   *
+   * @param {{ websocket: WebSocket, protomux: import('protomux') }} server
+   * @param {import('./sync-state.js').State} namespaceSyncState
+   * @param {ReadonlyArray<Namespace>} namespaces
+   */
+  #updateServer({ websocket, protomux }, namespaceSyncState, namespaces) {
+    const psc = this.#peerSyncControllers.get(protomux)
+    const isWanted = this.#wantsToSyncData || (psc && this.#finishing.has(psc))
+    // A connection with no peer yet has not synced anything
+    const isFinished =
+      psc &&
+      isPeerFinished(namespaceSyncState, psc, namespaces, { requireOpen: true })
+    if (isWanted) {
+      this.#setStallTimer(websocket, undefined)
+    } else if (isFinished) {
+      websocket.close()
+    } else {
+      const progress = psc
+        ? getPeerSyncActivity(namespaceSyncState, psc.peerId, namespaces)
+        : 'connecting'
+      this.#setStallTimer(websocket, progress, () => {
+        this.#l.log('No sync progress with server, disconnecting')
+        websocket.close()
+      })
+    }
+  }
+
+  /**
    * Keep one timer for something we are waiting on, restarted whenever
    * `progress` changes, that calls `onStall` when it has not changed for
    * {@link FINISHING_STALL_TIMEOUT_MS}.
    *
-   * @param {PeerSyncController} key
+   * @param {PeerSyncController | WebSocket} key
    * @param {string | undefined} progress `undefined` if we are not waiting
    * @param {() => void} [onStall]
    */
@@ -367,20 +407,32 @@ export class SyncApi extends TypedEmitter {
     this.#finishing.set(key, { progress, stallTimer })
   }
 
+  /** Whether any peer is still syncing data after {@link stop} */
+  #isStopping() {
+    for (const psc of this.#peerSyncControllers.values()) {
+      if (this.#finishing.has(psc)) return true
+    }
+    return false
+  }
+
   /**
+   * Connect to the project's servers for long enough to sync the pre-sync
+   * cores with them. A connection closes by itself once the server is
+   * finished, or after 30 seconds without progress. If data sync is on, or
+   * {@link start} is called while it is open, it stays open until data sync
+   * has stopped. Does nothing for a server that is already connected, or
+   * while the app is backgrounded.
+   *
    * @returns {void}
    */
   connectServers() {
-    this.#wantsToConnectToServers = true
+    if (this.#hasRequestedFullStop) return
 
     this.#getServerWebsocketUrls()
       .then((urls) => {
-        const hasDisconnectedSinceWebsocketUrlsRequestFinished =
-          !this.#wantsToConnectToServers
-        if (hasDisconnectedSinceWebsocketUrlsRequestFinished) return
-
+        let hasDialled = false
         for (const url of urls) {
-          const existingWebsocket = this.#serverWebsockets.get(url)
+          const existingWebsocket = this.#serverConnections.get(url)?.websocket
           if (
             existingWebsocket &&
             (existingWebsocket.readyState === WebSocket.OPEN ||
@@ -412,36 +464,43 @@ export class SyncApi extends TypedEmitter {
 
           const replicationStream = this.#getReplicationStream()
           wsCoreReplicator(websocket, replicationStream).catch(noop)
+          const protomux = replicationStream.noiseStream.userData
 
-          this.#serverWebsockets.set(url, websocket)
+          this.#serverConnections.set(url, { websocket, protomux })
+          hasDialled = true
           websocket.once('close', () => {
             websocket.off('error', onWebsocketError)
             websocket.off('unexpected-response', onWebsocketUnexpectedResponse)
-            this.#serverWebsockets.delete(url)
+            this.#setStallTimer(websocket, undefined)
+            // A new connection may already have replaced this one
+            if (this.#serverConnections.get(url)?.websocket === websocket) {
+              this.#serverConnections.delete(url)
+            }
           })
         }
+        // Starts the stall timer of a connection that is not wanted
+        if (hasDialled) this.#updateState()
       })
       .catch(noop)
   }
 
   /**
+   * @deprecated Does nothing. Server connections close by themselves: see
+   * {@link connectServers} and {@link stop}.
    * @returns {void}
    */
-  disconnectServers() {
-    for (const websocket of this.#serverWebsockets.values()) {
-      websocket.close()
-    }
-    this.#serverWebsockets.clear()
-    this.#wantsToConnectToServers = false
-  }
+  disconnectServers() {}
 
   /**
-   * Start syncing data cores. Data sync stops by itself, as if {@link stop}
-   * was called, once there has been no data sync activity for
-   * `stopAfterIdleMs`. Activity is this method being called, a peer
-   * connecting, our data changing (created here or received), or a peer
-   * receiving data. A connected peer that never starts data sync does not
-   * keep it on.
+   * Start syncing data cores, and connect to the project's servers. Data sync
+   * stops by itself, as if {@link stop} was called, once there has been no
+   * data sync activity for `stopAfterIdleMs`. Activity is this method being
+   * called, a peer connecting, our data changing (created here or received),
+   * or a peer receiving data. A connected peer that never starts data sync
+   * does not keep it on.
+   *
+   * Servers are only connected to by this call. If a server connection drops,
+   * call it again to connect.
    *
    * @param {object} [options]
    * @param {number | false} [options.stopAfterIdleMs] Milliseconds without
@@ -462,6 +521,7 @@ export class SyncApi extends TypedEmitter {
     this.#lastActivityAt = Date.now()
     this.#wantsToSyncData = true
     this.#updateState()
+    this.connectServers()
   }
 
   /**
@@ -469,7 +529,8 @@ export class SyncApi extends TypedEmitter {
    * first, and `getState().data.status` is `'stopping'` until they have. Peers
    * that connect after this get no data.
    *
-   * Pre-sync cores will continue syncing.
+   * Pre-sync cores will continue syncing. A server is disconnected once it
+   * has also finished syncing those, or after 30 seconds without progress.
    */
   stop() {
     this.#wantsToSyncData = false

@@ -348,7 +348,6 @@ test('adding a server peer and getting stream errors in connectServers', async (
   assert.notEqual(retryWebsocket, failingWebsocket, 'reconnects after an error')
   await pEvent(retryWebsocket, 'open')
 
-  project.$sync.disconnectServers()
   await pEvent(retryWebsocket, 'close')
 })
 
@@ -385,7 +384,6 @@ test(
     // Manager A: create project and add the server to it
     const projectId = await managerA.createProject({ name: 'foo' })
     const managerAProject = await managerA.getProject(projectId)
-    t.after(() => managerAProject.$sync.disconnectServers())
     log(t, 'A addServerPeer')
     await managerAProject.$member.addServerPeer(serverBaseUrl, {
       dangerouslyAllowInsecureConnections: true,
@@ -405,7 +403,6 @@ test(
     log(t, 'invite B')
     await invite({ invitor: managerA, invitees: [managerB], projectId })
     const managerBProject = await managerB.getProject(projectId)
-    t.after(() => managerBProject.$sync.disconnectServers())
 
     // Sync managers to tell Manager B about the server
     const projects = [managerAProject, managerBProject]
@@ -422,14 +419,12 @@ test(
       waitForNoPeersToBeConnected(managerB),
     ])
     managerAProject.$sync.start()
-    managerAProject.$sync.connectServers()
     const observation = await managerAProject.observation.create(
       valueOf(generate('observation')[0])
     )
     const serverDeviceId = await serverDeviceIdPromise
     log(t, 'A waitForSyncWithServer')
     await waitForSyncWithServer(managerAProject, serverDeviceId)
-    managerAProject.$sync.disconnectServers()
     managerAProject.$sync.stop()
     await assert.rejects(
       () => managerBProject.observation.getByDocId(observation.docId),
@@ -437,10 +432,10 @@ test(
     )
 
     // Manager B sees observation after syncing
-    managerBProject.$sync.connectServers()
     managerBProject.$sync.start()
     log(t, 'B waitForSyncWithServer')
     await waitForSyncWithServer(managerBProject, serverDeviceId)
+    managerBProject.$sync.stop()
     assert(
       await managerBProject.observation.getByDocId(observation.docId),
       'manager B now sees data'
@@ -519,7 +514,7 @@ test('removing a server over a slow connection still tells it that it is blocked
   )
 })
 
-test('connecting and then immediately disconnecting (and then immediately connecting again)', async (t) => {
+test('connecting to a server again while it is connecting makes one connection', async (t) => {
   const manager = createManager('seed', t)
   await manager.setDeviceInfo({ name: 'manager', deviceType: 'mobile' })
 
@@ -552,26 +547,15 @@ test('connecting and then immediately disconnecting (and then immediately connec
   )
 
   project.$sync.connectServers()
-  project.$sync.disconnectServers()
+  project.$sync.connectServers()
 
+  await madeAnyRequestToServer.promise
   await delay(500)
 
   assert.strictEqual(
     anyRequestHandler.mock.calls.length,
-    0,
-    'no connection was made to the server'
-  )
-
-  project.$sync.connectServers()
-  project.$sync.disconnectServers()
-  project.$sync.connectServers()
-
-  await madeAnyRequestToServer.promise
-
-  assert.strictEqual(
-    anyRequestHandler.mock.calls.length,
     1,
-    'a connection was made to the server'
+    'one connection was made to the server'
   )
 })
 
@@ -588,7 +572,6 @@ test(
     // Manager A: create project and add the server to it
     const projectId = await managerA.createProject({ name: 'foo' })
     const managerAProject = await managerA.getProject(projectId)
-    t.after(() => managerAProject.$sync.disconnectServers())
 
     // Add Manager B to project
     const disconnectManagers1 = connectPeers(managers)
@@ -602,7 +585,6 @@ test(
       roleId: COORDINATOR_ROLE_ID,
     })
     const managerBProject = await managerB.getProject(projectId)
-    t.after(() => managerBProject.$sync.disconnectServers())
     await disconnectManagers1()
 
     // Both managers add the same server without syncing with each other
