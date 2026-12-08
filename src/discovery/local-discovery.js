@@ -3,7 +3,7 @@ import net from 'node:net'
 import { randomBytes } from 'node:crypto'
 import NoiseSecretStream from '@hyperswarm/secret-stream'
 import { once } from 'node:events'
-import { noop, timeoutPromise } from '../utils.js'
+import { noop } from '../utils.js'
 import { isPrivate } from 'bogon'
 import { keyToPublicId } from '@comapeo/crypto'
 import { Logger } from '../logger.js'
@@ -305,52 +305,6 @@ export class LocalDiscovery extends TypedEmitter {
     // No 'error' listeners attached to `conn` at this point, it's up to the
     // consumer to attach an 'error' listener to avoid uncaught errors.
     this.emit('connection', authedConn)
-  }
-
-  /**
-   * Close all servers and stop multicast advertising and browsing. Will wait
-   * for open sockets to close unless opts.force=true in which case open sockets
-   * are force-closed after opts.timeout milliseconds
-   *
-   * @param {object} [opts]
-   * @param {boolean} [opts.force=false] Force-close open sockets after timeout milliseconds
-   * @param {number} [opts.timeout=0] Optional timeout when calling stop() with force=true
-   * @returns {Promise<void>}
-   */
-  stop(opts) {
-    return this.#queue(async () => {
-      if (this.#server.listening) await this.#stop(opts)
-    })
-  }
-
-  /**
-   * @type {LocalDiscovery['stop']}
-   */
-  async #stop({ force = false, timeout = 0 } = {}) {
-    this.#log('stopping')
-    const port = this.#port
-    this.#server.close()
-    const closePromise = once(this.#server, 'close')
-
-    const forceClose = () => {
-      for (const socket of this.#noiseConnections.values()) {
-        socket.destroy()
-      }
-      return timeoutPromise(closePromise, { milliseconds: 500 })
-    }
-
-    if (!force) {
-      await closePromise
-    } else if (timeout === 0) {
-      // If timeout is 0, we force-close immediately
-      await forceClose()
-    } else {
-      await timeoutPromise(closePromise, {
-        milliseconds: timeout,
-        fallback: forceClose,
-      })
-    }
-    this.#log(`stopped for ${port}`)
   }
 }
 
