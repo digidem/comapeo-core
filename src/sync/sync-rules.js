@@ -54,10 +54,11 @@ export function getSyncEnabledState({
  * @param {ReadonlyArray<Namespace>} namespaces
  */
 export function isSynced(state, peers, namespaces) {
-  const peerList = [...peers]
   for (const ns of namespaces) {
     if (state[ns].dataToSync) return false
-    for (const { peerId, syncCapability } of peerList) {
+  }
+  for (const { peerId, syncCapability } of peers) {
+    for (const ns of namespaces) {
       if (syncCapability[ns] === 'blocked') continue
       if (!(peerId in state[ns].remoteStates)) return false
       if (state[ns].remoteStates[peerId].status === 'starting') return false
