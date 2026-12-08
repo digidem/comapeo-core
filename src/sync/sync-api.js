@@ -52,7 +52,7 @@ const FINISHING_STALL_TIMEOUT_MS = 30_000
  */
 
 /**
- * @typedef {'none' | 'presync' | 'all'} SyncEnabledState
+ * @typedef {'presync' | 'all'} SyncEnabledState
  */
 
 /**
@@ -81,7 +81,7 @@ const FINISHING_STALL_TIMEOUT_MS = 30_000
 
 /**
  * @typedef {object} State
- * @property {{ isSyncEnabled: boolean }} initial state of initial namespace syncing (auth, config, and blob index) for local device
+ * @property {{ isSyncEnabled: boolean }} initial `isSyncEnabled` is always true, kept for compatibility: initial namespaces (auth, config, and blob index) always sync
  * @property {{ isSyncEnabled: boolean, status: 'stopped' | 'syncing' | 'stopping' }} data state of data namespace syncing (data and blob) for local device. `status` is `'stopping'` after {@link SyncApi.stop} while peers that were mid data transfer finish. `isSyncEnabled` is true unless `status` is `'stopped'`.
  * @property {Record<string, RemoteDeviceSyncState>} remoteDeviceSyncState sync states for remote peers
  */

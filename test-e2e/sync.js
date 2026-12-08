@@ -1558,7 +1558,6 @@ test('Sync state emitted when starting and stopping sync', async function (t) {
     'Expected at least one event after starting'
   )
   for (const state of statesAfterStart) {
-    assert(state.initial.isSyncEnabled, 'initial namespaces are enabled')
     assert(state.data.isSyncEnabled, 'data namespaces are enabled')
   }
 
@@ -1569,7 +1568,6 @@ test('Sync state emitted when starting and stopping sync', async function (t) {
   project.$sync.stop()
 
   for (const state of statesAfterStart) {
-    assert(state.initial.isSyncEnabled, 'initial namespaces are enabled')
     assert(state.data.isSyncEnabled, 'data namespaces are enabled')
   }
 
@@ -1578,7 +1576,6 @@ test('Sync state emitted when starting and stopping sync', async function (t) {
     'Expected at least one event after stopping'
   )
   for (const state of statesAfterStop) {
-    assert(state.initial.isSyncEnabled, 'initial namespaces are still enabled')
     assert(!state.data.isSyncEnabled, 'data namespaces are disabled')
   }
 })
@@ -1770,11 +1767,6 @@ test('data sync state is properly updated as data sync is enabled and disabled',
   const projectId = await invitor.createProject({ name: 'Mapeo' })
   const invitorProject = await invitor.getProject(projectId)
   invitorProject.observation.create(valueOf(generate('observation')[0]))
-  assert.ok(
-    invitorProject.$sync.getState().initial.isSyncEnabled,
-    'initial sync is enabled for local device'
-  )
-
   await invite({ invitor, invitees, projectId })
   const inviteesProjects = await Promise.all(
     invitees.map((m) => m.getProject(projectId))
