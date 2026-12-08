@@ -1112,28 +1112,30 @@ test('a peer connecting restarts the idle countdown', async (t) => {
 
   const { invitor, invitee, invitorProject, inviteeProject } =
     await createProjectPair(t)
-  const observation = await invitorProject.observation.create(
-    valueOf(generate('observation')[0])
-  )
   invitorProject.$sync.start({ stopAfterIdleMs: 60_000 })
-  inviteeProject.$sync.start({ stopAfterIdleMs: false })
   await clock.tickAsync(55_000)
 
   const disconnect = connectPeers([invitor, invitee])
   t.after(disconnect)
-  await waitForSync([invitorProject, inviteeProject], 'full')
-  assert(
-    await inviteeProject.observation.getByDocId(observation.docId),
-    'a peer that connects just before the idle time is served'
-  )
+  await waitForSync([invitorProject, inviteeProject], 'initial')
   await clock.tickAsync(10_000)
   assert.equal(
     invitorProject.$sync.getState().data.status,
     'syncing',
-    'still syncing after the idle time counted from start()'
+    'still syncing after the idle time counted from start(), with no data moved'
   )
 
-  await clock.tickAsync(60_000)
+  const observation = await invitorProject.observation.create(
+    valueOf(generate('observation')[0])
+  )
+  inviteeProject.$sync.start({ stopAfterIdleMs: false })
+  await waitForSync([invitorProject, inviteeProject], 'full')
+  assert(
+    await inviteeProject.observation.getByDocId(observation.docId),
+    'a peer that connected just before the idle time is served'
+  )
+
+  await clock.tickAsync(61_000)
   await waitForSyncStopped(invitorProject)
 })
 
