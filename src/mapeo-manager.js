@@ -666,6 +666,7 @@ export class MapeoManager extends TypedEmitter {
 
     // TODO: Close the project instance instead of keeping it around
     this.#activeProjects.set(projectPublicId, project)
+    project.$sync[kSetConnectionsAllowed](this.#connectionsAllowed)
 
     // Make sure to clean up when closed, but only if this instance is still
     // the cached one (a stale instance closing must not evict the live one).
@@ -754,6 +755,7 @@ export class MapeoManager extends TypedEmitter {
 
     // 3. Keep track of project instance as we know it's a properly existing project
     this.#activeProjects.set(projectPublicId, project)
+    project.$sync[kSetConnectionsAllowed](this.#connectionsAllowed)
 
     // Make sure to clean up when closed, but only if this instance is still
     // the cached one (a stale instance closing must not evict the live one).
@@ -795,7 +797,6 @@ export class MapeoManager extends TypedEmitter {
           .get()?.projectInfo
       },
     })
-    if (!this.#connectionsAllowed) project.$sync[kSetConnectionsAllowed](false)
     project.$sync.on('sync-state', this.#closeFinishedConnections)
 
     return project

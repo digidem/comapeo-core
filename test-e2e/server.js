@@ -758,6 +758,32 @@ test('a project opened while connections are closed does not connect to servers'
   assert.equal(websockets.length, 0, 'no connection was made to the server')
 })
 
+test('a project created while connections are being allowed again connects to servers', async (t) => {
+  let websocketCount = 0
+  const manager = createManager('seed', t, {
+    makeWebsocket(url) {
+      websocketCount++
+      return new WebSocket(url)
+    },
+  })
+  await manager.setDeviceInfo({ name: 'manager', deviceType: 'mobile' })
+  const { serverBaseUrl } = await createLocalTestServer(t)
+
+  await manager.closeConnections()
+  const creating = manager.createProject({ name: 'foo' })
+  await manager.allowConnections()
+  const project = await manager.getProject(await creating)
+  await project.$member.addServerPeer(serverBaseUrl, {
+    dangerouslyAllowInsecureConnections: true,
+  })
+  websocketCount = 0
+
+  project.$sync.start()
+  await waitFor(() => websocketCount === 1, {
+    message: 'a connection to the server',
+  })
+})
+
 test('closeConnections() finishes uploading to a server, then disconnects, and allowConnections() connects again', async (t) => {
   const context = await createRelayedManagerWithServer(t)
   const { manager, project, serverDeviceId, relay, websockets } = context
