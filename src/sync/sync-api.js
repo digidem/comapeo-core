@@ -39,6 +39,10 @@ export const kHandleDiscoveryKey = Symbol('handle discovery key')
 export const kSyncState = Symbol('sync state')
 export const kRequestFullStop = Symbol('background')
 export const kRescindFullStopRequest = Symbol('foreground')
+export const kSetConnectionsClosing = Symbol('set connections closing')
+export const kIsFinishedWith = Symbol('is finished with')
+export const kHasServerConnections = Symbol('has server connections')
+export const kDisconnectServers = Symbol('disconnect servers')
 export const kWaitForSyncWithPeer = Symbol('wait for sync with peer')
 
 const DEFAULT_INITIAL_PEER_WAIT_MS = 2000
@@ -104,11 +108,13 @@ export class SyncApi extends TypedEmitter {
   #wantsToSyncData = false
   /**
    * What we are waiting on to finish, each with one timer that fires when it
-   * has stalled: peers still syncing data after {@link stop}, and server
-   * connections to close once the server is finished.
-   * @type {Map<PeerSyncController | WebSocket, { progress: string, stallTimer: ReturnType<typeof setTimeout> }>}
+   * has stalled: peers still syncing data after {@link stop}, server
+   * connections to close once the server is finished, and, while connections
+   * are closing, the connection (protomux) of each peer.
+   * @type {Map<PeerSyncController | WebSocket | import('protomux'), { progress: string, isStalled: boolean, stallTimer: ReturnType<typeof setTimeout> }>}
    */
   #finishing = new Map()
+  #connectionsClosing = false
   #hasRequestedFullStop = false
   /** @type {SyncEnabledState} */
   #previousSyncEnabledState = 'none'
@@ -270,13 +276,20 @@ export class SyncApi extends TypedEmitter {
     if (syncEnabledState !== this.#previousSyncEnabledState) {
       this.#l.log(`Setting sync enabled state to "${syncEnabledState}"`)
     }
-    for (const peerSyncController of this.#peerSyncControllers.values()) {
-      const isFinishing = this.#updateFinishing(
-        peerSyncController,
-        namespaceSyncState
-      )
-      peerSyncController.setSyncEnabledState(
-        isFinishing ? 'all' : syncEnabledState
+    for (const [protomux, psc] of this.#peerSyncControllers) {
+      const isFinishing = this.#updateFinishing(psc, namespaceSyncState)
+      psc.setSyncEnabledState(isFinishing ? 'all' : syncEnabledState)
+      // Namespaces that are not open with the peer count as finished, so this
+      // covers data only when it is syncing with the peer
+      const isWaiting =
+        this.#connectionsClosing &&
+        !isPeerFinished(namespaceSyncState, psc, NAMESPACES)
+      this.#setStallTimer(
+        protomux,
+        isWaiting
+          ? getPeerSyncActivity(namespaceSyncState, psc.peerId, NAMESPACES)
+          : undefined,
+        () => this.#updateState()
       )
     }
 
@@ -351,24 +364,28 @@ export class SyncApi extends TypedEmitter {
   }
 
   /**
-   * A server connection is wanted while data sync is on. After that it is
-   * closed once the server is finished, or cut off when its want and wanted
-   * have not changed for {@link FINISHING_STALL_TIMEOUT_MS}.
+   * A server connection is wanted while data sync is on and connections are
+   * not closing. Otherwise it is closed once the server is finished, or cut
+   * off when its want and wanted have not changed for
+   * {@link FINISHING_STALL_TIMEOUT_MS}.
    *
    * @param {{ websocket: WebSocket, protomux: import('protomux') }} server
    * @param {import('./sync-state.js').State} namespaceSyncState
    */
   #updateServer({ websocket, protomux }, namespaceSyncState) {
     const psc = this.#peerSyncControllers.get(protomux)
-    if (this.#wantsToSyncData) {
+    if (this.#wantsToSyncData && !this.#connectionsClosing) {
       this.#setStallTimer(websocket, undefined)
     } else if (
       // A connection with no peer yet has not synced anything
       psc &&
       !this.#finishing.has(psc) &&
-      isPeerFinished(namespaceSyncState, psc, PRESYNC_NAMESPACES, {
-        requireOpen: true,
-      })
+      isPeerFinished(
+        namespaceSyncState,
+        psc,
+        this.#wantsToSyncData ? NAMESPACES : PRESYNC_NAMESPACES,
+        { requireOpen: true }
+      )
     ) {
       // The stall timer is left running: a dead link never answers the close
       websocket.close()
@@ -388,7 +405,7 @@ export class SyncApi extends TypedEmitter {
    * `progress` changes, that calls `onStall` when it has not changed for
    * {@link FINISHING_STALL_TIMEOUT_MS}.
    *
-   * @param {PeerSyncController | WebSocket} key
+   * @param {PeerSyncController | WebSocket | import('protomux')} key
    * @param {string | undefined} progress `undefined` if we are not waiting
    * @param {() => void} [onStall]
    */
@@ -400,9 +417,13 @@ export class SyncApi extends TypedEmitter {
       this.#finishing.delete(key)
       return
     }
-    const stallTimer = setTimeout(onStall, FINISHING_STALL_TIMEOUT_MS)
+    const stallTimer = setTimeout(() => {
+      waiting.isStalled = true
+      onStall()
+    }, FINISHING_STALL_TIMEOUT_MS)
     stallTimer.unref()
-    this.#finishing.set(key, { progress, stallTimer })
+    const waiting = { progress, isStalled: false, stallTimer }
+    this.#finishing.set(key, waiting)
   }
 
   /** Whether any peer is still syncing data after {@link stop} */
@@ -428,6 +449,7 @@ export class SyncApi extends TypedEmitter {
 
     this.#getServerWebsocketUrls()
       .then((urls) => {
+        if (this.#connectionsClosing) return
         for (const url of urls) {
           const existingWebsocket = this.#serverConnections.get(url)?.websocket
           if (
@@ -472,6 +494,7 @@ export class SyncApi extends TypedEmitter {
             if (this.#serverConnections.get(url)?.websocket === websocket) {
               this.#serverConnections.delete(url)
             }
+            this.#updateState()
           })
         }
         // Starts the stall timer of a connection that is not wanted
@@ -547,6 +570,44 @@ export class SyncApi extends TypedEmitter {
   [kRescindFullStopRequest]() {
     this.#hasRequestedFullStop = false
     this.#updateState()
+  }
+
+  /**
+   * While connections are closing no server is connected to, a server
+   * connection is closed once the server is finished, and
+   * {@link kIsFinishedWith} says when a peer's connection can be closed.
+   * Clearing it connects to servers again if data sync is on.
+   *
+   * @param {boolean} closing
+   */
+  [kSetConnectionsClosing](closing) {
+    this.#connectionsClosing = closing
+    this.#updateState()
+    if (!closing && this.#wantsToSyncData) this.connectServers()
+  }
+
+  /**
+   * Whether nothing is left to sync with the peer on a connection, or nothing
+   * has moved for {@link FINISHING_STALL_TIMEOUT_MS}. Only while connections
+   * are closing.
+   *
+   * @param {import('protomux')} protomux
+   */
+  [kIsFinishedWith](protomux) {
+    const waiting = this.#finishing.get(protomux)
+    return !waiting || waiting.isStalled
+  }
+
+  /** Whether any server connection is open, connecting or closing */
+  [kHasServerConnections]() {
+    return this.#serverConnections.size > 0
+  }
+
+  /** Close every server connection, without waiting for it to finish */
+  [kDisconnectServers]() {
+    for (const { websocket } of this.#serverConnections.values()) {
+      websocket.terminate()
+    }
   }
 
   /**
@@ -762,6 +823,7 @@ export class SyncApi extends TypedEmitter {
     }
     psc.dispose()
     this.#setStallTimer(psc, undefined)
+    this.#setStallTimer(protomux, undefined)
     this.#peerSyncControllers.delete(protomux)
     this.#pendingDiscoveryKeys.delete(protomux)
     // State is per device, so keep it while another connection to it is open
