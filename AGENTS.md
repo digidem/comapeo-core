@@ -105,7 +105,7 @@ docs/                 concepts/, guides/, development/
 
 Cross-module "private" methods are exported `Symbol` constants, conventionally
 `k`-prefixed (e.g. `kProjectReplicate`, `kBlobStore`, `kClearData`,
-`kCreateWithDocId`, `kSetConnectionsClosing`). Call them as `obj[kSomething]()` and define them
+`kCreateWithDocId`, `kSetConnectionsAllowed`). Call them as `obj[kSomething]()` and define them
 on the class as `[kSomething]` method names. This is the established pattern for reaching
 into another module's internals without polluting the public API. True private state uses
 `#` class fields.

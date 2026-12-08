@@ -54,10 +54,10 @@ import { InviteApi } from './invite/invite-api.js'
 import { LocalDiscovery } from './discovery/local-discovery.js'
 import { Logger } from './logger.js'
 import {
-  kDisconnectServers,
+  kTerminateServerConnections,
   kHasServerConnections,
-  kIsFinishedWith,
-  kSetConnectionsClosing,
+  kCanClose,
+  kSetConnectionsAllowed,
 } from './sync/sync-api.js'
 import {
   EncryptionKeysNotFoundError,
@@ -213,8 +213,8 @@ export class MapeoManager extends TypedEmitter {
   #pendingInviteTimers = new Map()
   /** @type {boolean} */
   #testOnlyForceSyncFail = false
-  /** No connection is accepted or made, since {@link closeConnections} */
-  #connectionsClosing = false
+  /** False from {@link closeConnections} until {@link allowConnections} */
+  #connectionsAllowed = true
   /** @type {undefined | import('p-defer').DeferredPromise<void>} */
   #pendingClose
 
@@ -409,7 +409,7 @@ export class MapeoManager extends TypedEmitter {
       this.#db,
       async (shouldListen) => {
         if (!shouldListen) return this.#remoteDiscovery.stop()
-        if (!this.#connectionsClosing) return this.#remoteDiscovery.start()
+        if (this.#connectionsAllowed) return this.#remoteDiscovery.start()
       }
     )
     // Resume listening for pending invite links from a previous session
@@ -419,7 +419,7 @@ export class MapeoManager extends TypedEmitter {
 
     this.#inviteLinks = new InviteLinkJoiner({
       connectPeer: async (publicKey, opts) => {
-        if (this.#connectionsClosing) throw new InviteConnectionError()
+        if (!this.#connectionsAllowed) throw new InviteConnectionError()
         return this.#remoteDiscovery.connectPeer(publicKey, opts)
       },
       inviteLinkRPC: this.#inviteLinkRPC,
@@ -817,7 +817,7 @@ export class MapeoManager extends TypedEmitter {
           .get()?.projectInfo
       },
     })
-    if (this.#connectionsClosing) project.$sync[kSetConnectionsClosing](true)
+    if (!this.#connectionsAllowed) project.$sync[kSetConnectionsAllowed](false)
     project.$sync.on('sync-state', this.#closeFinishedConnections)
 
     return project
@@ -1207,16 +1207,16 @@ export class MapeoManager extends TypedEmitter {
    * local devices. The port is the one used before if it is still free.
    */
   async allowConnections() {
-    this.#connectionsClosing = false
+    this.#connectionsAllowed = true
     this.#pendingClose?.resolve()
     this.#pendingClose = undefined
     for (const project of this.#activeProjects.values()) {
-      project.$sync[kSetConnectionsClosing](false)
+      project.$sync[kSetConnectionsAllowed](true)
     }
     const listening = await this.#localDiscovery.startListening()
     try {
       const inviteLinks = await this.#inviteLinkStore.getAll()
-      if (inviteLinks.length > 0 && !this.#connectionsClosing) {
+      if (inviteLinks.length > 0 && this.#connectionsAllowed) {
         await this.#remoteDiscovery.start()
       }
     } catch (e) {
@@ -1240,13 +1240,13 @@ export class MapeoManager extends TypedEmitter {
    * when {@link allowConnections} is called.
    */
   async closeConnections({ graceMs } = {}) {
-    this.#connectionsClosing = true
+    this.#connectionsAllowed = false
     const listenerClosed = this.#localDiscovery.stopListening()
     const internetClosed = this.#remoteDiscovery.stop().catch((e) => {
       this.#l.log('Error: could not close internet connections', ensureError(e))
     })
     for (const project of this.#activeProjects.values()) {
-      project.$sync[kSetConnectionsClosing](true)
+      project.$sync[kSetConnectionsAllowed](false)
     }
     // Set once every project knows: one that does not would count as finished
     const pendingClose = (this.#pendingClose ??= pDefer())
@@ -1260,7 +1260,7 @@ export class MapeoManager extends TypedEmitter {
           connection.destroy()
         }
         for (const project of this.#activeProjects.values()) {
-          project.$sync[kDisconnectServers]()
+          project.$sync[kTerminateServerConnections]()
         }
       }, graceMs)
     }
@@ -1281,9 +1281,7 @@ export class MapeoManager extends TypedEmitter {
     let isClosed = !projects.some((p) => p.$sync[kHasServerConnections]())
     for (const connection of this.#localDiscovery.connections) {
       isClosed = false
-      if (
-        projects.every((p) => p.$sync[kIsFinishedWith](connection.userData))
-      ) {
+      if (projects.every((p) => p.$sync[kCanClose](connection.userData))) {
         connection.destroy()
       }
     }
@@ -1319,7 +1317,7 @@ export class MapeoManager extends TypedEmitter {
    * @type {LocalDiscovery['connectPeer']}
    */
   connectLocalPeer(peer) {
-    if (this.#connectionsClosing) return
+    if (!this.#connectionsAllowed) return
     this.#localDiscovery.connectPeer(peer)
   }
 

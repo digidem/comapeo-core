@@ -48,7 +48,7 @@ import { InviteLinksApiForProject } from './invite/invite-links-api.js'
 import { MemberApi } from './member-api.js'
 import {
   SyncApi,
-  kDisconnectServers,
+  kTerminateServerConnections,
   kHandleDiscoveryKey,
   kWaitForSyncWithPeer,
 } from './sync/sync-api.js'
@@ -657,7 +657,7 @@ export class MapeoProject extends ReadyResource {
    */
   async _close() {
     this.#l.log('closing project %h', this.#projectId)
-    this.#syncApi[kDisconnectServers]()
+    this.#syncApi[kTerminateServerConnections]()
     await this.#memberApi.close()
     const dataStorePromises = []
     for (const dataStore of Object.values(this.#dataStores)) {
