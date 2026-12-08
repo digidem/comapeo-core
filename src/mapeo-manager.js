@@ -215,6 +215,8 @@ export class MapeoManager extends TypedEmitter {
   #testOnlyForceSyncFail = false
   /** False from {@link closeConnections} until {@link allowConnections} */
   #connectionsAllowed = true
+  /** What InviteLinksApi last asked for */
+  #listenForInviteLinks = false
   /** @type {undefined | import('p-defer').DeferredPromise<void>} */
   #pendingClose
 
@@ -408,8 +410,9 @@ export class MapeoManager extends TypedEmitter {
     this.#inviteLinkStore = new InviteLinksApi(
       this.#db,
       async (shouldListen) => {
-        if (!shouldListen) return this.#remoteDiscovery.stop()
-        if (this.#connectionsAllowed) return this.#remoteDiscovery.start()
+        this.#listenForInviteLinks = shouldListen
+        if (shouldListen) await this.#listenForInviteLinksIfAllowed()
+        else await this.#remoteDiscovery.stop()
       }
     )
     // Resume listening for pending invite links from a previous session
@@ -1216,14 +1219,17 @@ export class MapeoManager extends TypedEmitter {
     }
     const listening = await this.#localDiscovery.startListening()
     try {
-      const inviteLinks = await this.#inviteLinkStore.getAll()
-      if (inviteLinks.length > 0 && this.#connectionsAllowed) {
-        await this.#remoteDiscovery.start()
-      }
+      await this.#listenForInviteLinksIfAllowed()
     } catch (e) {
       this.#l.log('Error: could not listen for invite links', ensureError(e))
     }
     return listening
+  }
+
+  async #listenForInviteLinksIfAllowed() {
+    if (this.#listenForInviteLinks && this.#connectionsAllowed) {
+      await this.#remoteDiscovery.start()
+    }
   }
 
   /**
