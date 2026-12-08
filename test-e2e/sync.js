@@ -854,6 +854,39 @@ test('backgrounding after stopping sync still finishes with the peer', async (t)
   )
 })
 
+test('starting sync while backgrounded and stopping resumes syncing', async (t) => {
+  const pair = await createProjectPair(t)
+  const { invitor, invitorProject, inviteeProject } = pair
+  const blobs = await seedProjectBlobs(invitorProject, t, {
+    photoCount: 20,
+    audioCount: 0,
+  })
+  const link = await startSyncAndHoldMidTransfer(t, pair, { want: true })
+
+  invitorProject.$sync.stop()
+  invitor.onBackgrounded()
+  invitorProject.$sync.start()
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'syncing',
+    'starting again cancels the stop'
+  )
+  link.resume()
+
+  await inviteeProject.$sync.waitForSync('full', { timeoutMs: 10_000 })
+  await assertHasBlobs(
+    inviteeProject,
+    blobs,
+    'invitee received everything from the backgrounded invitor'
+  )
+  await waitForSyncStopped(invitorProject)
+  assert.equal(
+    invitorProject.$sync.getState().initial.isSyncEnabled,
+    false,
+    'invitor has fully stopped once the invitee has everything'
+  )
+})
+
 test('stopping again after starting restarts the stall timer', async (t) => {
   const clock = FakeTimers.install({ shouldAdvanceTime: true })
   t.after(() => clock.uninstall())

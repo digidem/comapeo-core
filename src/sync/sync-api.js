@@ -296,7 +296,11 @@ export class SyncApi extends TypedEmitter {
       )
     }
 
-    this.#previousSyncEnabledState = syncEnabledState
+    // A finishing peer must not latch a full stop, or start() would cut it off
+    this.#previousSyncEnabledState =
+      syncEnabledState === 'none' && this.#finishing.size > 0
+        ? 'presync'
+        : syncEnabledState
 
     this.emit('sync-state', this.#getState(namespaceSyncState))
   }
