@@ -428,9 +428,9 @@ export class SyncApi extends TypedEmitter {
    * receiving data. A connected peer that never starts data sync does not
    * keep it on.
    *
-   * If the app is backgrounded and sync has already completed, this will do
-   * nothing until the app is foregrounded, and nothing at all if that is
-   * later than `stopAfterIdleMs`.
+   * If a full stop was requested with `kRequestFullStop` and sync has already
+   * dropped to nothing, this has no effect until `kRescindFullStopRequest` is
+   * called, and none at all if that is later than `stopAfterIdleMs`.
    *
    * @param {object} [options]
    * @param {number | false} [options.stopAfterIdleMs] Milliseconds without
@@ -458,7 +458,8 @@ export class SyncApi extends TypedEmitter {
    * first, and `getState().data.status` is `'stopping'` until they have. Peers
    * that connect after this get no data.
    *
-   * Pre-sync cores will continue syncing unless the app is backgrounded.
+   * Pre-sync cores will continue syncing unless a full stop has been
+   * requested with `kRequestFullStop`.
    */
   stop() {
     this.#wantsToSyncData = false

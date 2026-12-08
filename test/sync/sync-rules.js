@@ -277,7 +277,7 @@ test('getDataSyncActivity tells peers apart', () => {
   assert.notEqual(aWants, onlyA, 'changes when a peer disconnects')
 })
 
-test("getPeerDataSyncActivity changes with one peer's want and wanted, in data namespaces only", () => {
+test("getPeerDataSyncActivity changes with one peer's have, want and wanted, in data namespaces only", () => {
   const peers = { a: started, b: started }
   const before = getPeerDataSyncActivity(createState(peers), 'a')
   for (const ns of NAMESPACES) {
@@ -286,6 +286,8 @@ test("getPeerDataSyncActivity changes with one peer's want and wanted, in data n
     const table = [
       ['want', (s) => (s.remoteStates.a = { ...started, want: 1 }), isData],
       ['wanted', (s) => (s.remoteStates.a = { ...started, wanted: 1 }), isData],
+      ['have', (s) => (s.remoteStates.a = { ...started, have: 2 }), isData],
+      ['no state', (s) => delete s.remoteStates.a, isData],
       ['our have', (s) => (s.localState.have = 2), false],
       [
         'another peer want',
