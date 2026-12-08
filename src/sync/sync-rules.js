@@ -138,15 +138,15 @@ export function isPeerFinished(state, { peerId, syncCapability }, namespaces) {
  * @returns {string}
  */
 export function getDataSyncActivity(state) {
-  return JSON.stringify(
-    DATA_NAMESPACES.map((ns) => [
-      state[ns].localState.have,
-      Object.entries(state[ns].remoteStates).map(([peerId, { want }]) => [
-        peerId,
-        want,
-      ]),
-    ])
-  )
+  let activity = ''
+  for (const ns of DATA_NAMESPACES) {
+    const { localState, remoteStates } = state[ns]
+    activity += `${ns}:${localState.have} `
+    for (const peerId in remoteStates) {
+      activity += `${peerId}:${remoteStates[peerId].want} `
+    }
+  }
+  return activity
 }
 
 /**
