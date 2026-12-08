@@ -6,6 +6,7 @@ import {
   PRESYNC_NAMESPACES,
 } from '../../src/constants.js'
 import {
+  getDataSyncActivity,
   getSyncEnabledState,
   isPeerFinished,
   isSynced,
@@ -229,4 +230,48 @@ test('isPeerFinished skips blocked namespaces and those it was not given', () =>
   const blockedPeer = createPeer('a', { blob: 'blocked' })
   assert.equal(isPeerFinished(state, blockedPeer, DATA_NAMESPACES), true)
   assert.equal(isPeerFinished(state, blockedPeer, NAMESPACES), false)
+})
+
+test('getDataSyncActivity changes with our have and peers want and wanted, in data namespaces only', () => {
+  const peers = { a: started, b: started }
+  const before = getDataSyncActivity(createState(peers))
+  for (const ns of NAMESPACES) {
+    const isData = DATA_NAMESPACES.includes(ns)
+    /** @type {Array<[string, (nsState: State[Namespace]) => void, boolean]>} */
+    const table = [
+      ['our have', (s) => (s.localState.have = 2), isData],
+      [
+        'peer want',
+        (s) => (s.remoteStates.a = { ...started, want: 1 }),
+        isData,
+      ],
+      [
+        'peer wanted',
+        (s) => (s.remoteStates.b = { ...started, wanted: 1 }),
+        isData,
+      ],
+      ['our want', (s) => (s.localState.want = 1), false],
+      ['our wanted', (s) => (s.localState.wanted = 1), false],
+      ['peer have', (s) => (s.remoteStates.a = { ...started, have: 2 }), false],
+      ['peer status', (s) => (s.remoteStates.a = starting), false],
+    ]
+    for (const [what, change, expected] of table) {
+      const state = createState(peers)
+      change(state[ns])
+      assert.equal(
+        getDataSyncActivity(state) !== before,
+        expected,
+        `${what} in ${ns}`
+      )
+    }
+  }
+})
+
+test('getDataSyncActivity tells peers apart', () => {
+  const wanting = { ...started, want: 1 }
+  const aWants = getDataSyncActivity(createState({ a: wanting, b: started }))
+  const bWants = getDataSyncActivity(createState({ a: started, b: wanting }))
+  assert.notEqual(aWants, bWants)
+  const onlyA = getDataSyncActivity(createState({ a: wanting }))
+  assert.notEqual(aWants, onlyA, 'changes when a peer disconnects')
 })
