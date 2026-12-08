@@ -12,6 +12,7 @@ import {
   connectPeers,
   createManager,
   createManagers,
+  createProjectPair,
   invite,
   seedDatabases,
   seedProjectBlobs,
@@ -1530,14 +1531,8 @@ test(
   'sync continues when a peer reconnects while its old connection is still open',
   { timeout: 60_000 },
   async (t) => {
-    const [ma, mb] = await createManagers(2, t)
-    const disconnectInvite = connectPeers([ma, mb])
-    const projectId = await ma.createProject({ name: 'reconnect' })
-    await invite({ invitor: ma, invitees: [mb], projectId })
-    await disconnectInvite()
-
-    const projectA = await ma.getProject(projectId)
-    const projectB = await mb.getProject(projectId)
+    const { invitorProject: projectA, inviteeProject: projectB } =
+      await createProjectPair(t)
     const projects = [projectA, projectB]
 
     const link1 = connectProjectsControllably(projectA, projectB)
