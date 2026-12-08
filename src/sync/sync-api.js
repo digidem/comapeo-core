@@ -251,20 +251,7 @@ export class SyncApi extends TypedEmitter {
    * Update which namespaces are synced, and stop data sync if it has been idle.
    */
   #updateState(namespaceSyncState = this[kSyncState].getState()) {
-    const now = Date.now()
-    const activity = getDataSyncActivity(namespaceSyncState)
-    // Last activity in the future means the clock was set back
-    if (activity !== this.#dataSyncActivity || this.#lastActivityAt > now) {
-      this.#dataSyncActivity = activity
-      this.#lastActivityAt = now
-    }
-    clearTimeout(this.#idleTimer)
-    if (this.#wantsToSyncData && this.#stopAfterIdleMs !== false) {
-      const remainingMs = this.#lastActivityAt + this.#stopAfterIdleMs - now
-      if (remainingMs <= 0) return this.stop()
-      this.#idleTimer = setTimeout(() => this.#updateState(), remainingMs)
-      this.#idleTimer.unref()
-    }
+    this.#updateIdle(namespaceSyncState)
 
     const synced = isSynced(
       namespaceSyncState,
@@ -299,6 +286,31 @@ export class SyncApi extends TypedEmitter {
         : syncEnabledState
 
     this.emit('sync-state', this.#getState(namespaceSyncState))
+  }
+
+  /**
+   * Record data sync activity, and stop wanting to sync data once there has
+   * been none for `stopAfterIdleMs`.
+   *
+   * @param {import('./sync-state.js').State} namespaceSyncState
+   */
+  #updateIdle(namespaceSyncState) {
+    const now = Date.now()
+    const activity = getDataSyncActivity(namespaceSyncState)
+    // Last activity in the future means the clock was set back
+    if (activity !== this.#dataSyncActivity || this.#lastActivityAt > now) {
+      this.#dataSyncActivity = activity
+      this.#lastActivityAt = now
+    }
+    clearTimeout(this.#idleTimer)
+    if (!this.#wantsToSyncData || this.#stopAfterIdleMs === false) return
+    const remainingMs = this.#lastActivityAt + this.#stopAfterIdleMs - now
+    if (remainingMs <= 0) {
+      this.#wantsToSyncData = false
+    } else {
+      this.#idleTimer = setTimeout(() => this.#updateState(), remainingMs)
+      this.#idleTimer.unref()
+    }
   }
 
   /**
