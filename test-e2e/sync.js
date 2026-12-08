@@ -979,21 +979,22 @@ test('closeConnections() finishes pre-sync with a device that has only just conn
     project.$sync[kSyncState].getState().blobIndex.localState.have
 
   // Synchronously, at the first state that has the invitee in it
+  /** @type {Promise<[State['remoteDeviceSyncState'][string], void]>} */
   const closed = new Promise((resolve) => {
     invitorProject.$sync.on('sync-state', function onState(state) {
       const peer = state.remoteDeviceSyncState[invitee.deviceId]
       if (!peer) return
       invitorProject.$sync.off('sync-state', onState)
-      assert(
-        !peer.initial.isSyncEnabled,
-        'test setup: pre-sync is not open yet'
-      )
-      resolve(invitor.closeConnections())
+      resolve(Promise.all([peer, invitor.closeConnections()]))
     })
   })
   await connectThroughRelay(t, pair)
 
-  await closed
+  const [peerAtClose] = await closed
+  assert(
+    !peerAtClose.initial.isSyncEnabled,
+    'test setup: pre-sync was not open yet'
+  )
   assert(!(await isConnected(invitor, invitee)), 'connection is closed')
   assert.equal(
     blobIndexHave(inviteeProject),
