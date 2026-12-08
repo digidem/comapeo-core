@@ -39,6 +39,7 @@ export const kSyncState = Symbol('sync state')
 export const kSetConnectionsAllowed = Symbol('set connections allowed')
 export const kCanClose = Symbol('can close')
 export const kHasServerConnections = Symbol('has server connections')
+export const kClose = Symbol('close')
 export const kTerminateServerConnections = Symbol(
   'terminate server connections'
 )
@@ -121,6 +122,7 @@ export class SyncApi extends TypedEmitter {
   #lastActivityAt = 0
   /** @type {undefined | ReturnType<typeof setTimeout>} */
   #idleTimer
+  #isClosed = false
   /** @type {Map<import('protomux'), Set<Buffer>>} */
   #pendingDiscoveryKeys = new Map()
   #l
@@ -251,6 +253,7 @@ export class SyncApi extends TypedEmitter {
    * Update which namespaces are synced, and stop data sync if it has been idle.
    */
   #updateState(namespaceSyncState = this[kSyncState].getState()) {
+    if (this.#isClosed) return
     this.#updateIdle(namespaceSyncState)
 
     for (const [protomux, psc] of this.#peerSyncControllers) {
@@ -590,6 +593,17 @@ export class SyncApi extends TypedEmitter {
   /** Whether any server connection is open, connecting or closing */
   [kHasServerConnections]() {
     return this.#serverConnections.size > 0
+  }
+
+  /** Stop every timer and close server connections, as the project closes */
+  [kClose]() {
+    this.#isClosed = true
+    clearTimeout(this.#idleTimer)
+    for (const { stallTimer } of this.#finishing.values()) {
+      clearTimeout(stallTimer)
+    }
+    this.#finishing.clear()
+    this[kTerminateServerConnections]()
   }
 
   /** Close every server connection, without waiting for it to finish */
