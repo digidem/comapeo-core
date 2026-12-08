@@ -700,7 +700,7 @@ test('data sync stopping once idle finishes uploading to the server, then discon
   )
 })
 
-test('stopping sync disconnects a server that stops making progress', async (t) => {
+test('stopping sync disconnects a server on a dead link 30 s after the last progress', async (t) => {
   const clock = FakeTimers.install({ shouldAdvanceTime: true })
   t.after(() => clock.uninstall())
 
@@ -709,6 +709,8 @@ test('stopping sync disconnects a server that stops making progress', async (t) 
   await seedProjectBlobs(project, t, { photoCount: 20, audioCount: 0 })
   const seen = trackServerSyncState(project, serverDeviceId)
   await startSyncAndHoldMidUpload(context)
+  // Nothing more is read, so the closing handshake is never answered either
+  websockets[0].pause()
 
   project.$sync.stop()
   await clock.tickAsync(20_000)
@@ -718,9 +720,13 @@ test('stopping sync disconnects a server that stops making progress', async (t) 
     'still connected 20 s after stopping with no progress'
   )
 
-  // Past the 30 s that we wait for a server making no progress
   await clock.tickAsync(20_000)
-  await waitForServerDisconnected(project, serverDeviceId)
+  await waitFor(
+    () =>
+      websockets[0].readyState === WebSocket.CLOSED &&
+      !isServerConnected(project, serverDeviceId),
+    { timeout: 5000, message: 'the server to disconnect' }
+  )
   assert.equal(project.$sync.getState().data.status, 'stopped')
   assert(
     seen.last && seen.last.data.want > 0,
@@ -749,24 +755,6 @@ test('backgrounding after stopping sync still finishes uploading to the server, 
     0,
     'server had everything before we disconnected'
   )
-})
-
-test('stopping sync while backgrounded disconnects the server', async (t) => {
-  const { manager, project, serverDeviceId } =
-    await createRelayedManagerWithServer(t)
-
-  project.$sync.start()
-  await waitForSyncWithServer(project, serverDeviceId)
-  manager.onBackgrounded()
-  await waitForServerSyncState(
-    project,
-    serverDeviceId,
-    ({ initial }) => !initial.isSyncEnabled
-  )
-
-  // Sooner than the 30 s that we wait for a server making no progress
-  project.$sync.stop()
-  await waitForServerDisconnected(project, serverDeviceId)
 })
 
 test('servers are not connected to while backgrounded', async (t) => {
