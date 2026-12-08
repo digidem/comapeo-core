@@ -429,7 +429,8 @@ export class SyncApi extends TypedEmitter {
    * keep it on.
    *
    * If the app is backgrounded and sync has already completed, this will do
-   * nothing until the app is foregrounded.
+   * nothing until the app is foregrounded, and nothing at all if that is
+   * later than `stopAfterIdleMs`.
    *
    * @param {object} [options]
    * @param {number | false} [options.stopAfterIdleMs] Milliseconds without
