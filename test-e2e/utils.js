@@ -2,6 +2,7 @@ import randomBytesReadableStream from 'random-bytes-readable-stream'
 import sodium from 'sodium-universal'
 import Fastify from 'fastify'
 import assert from 'node:assert/strict'
+import net from 'node:net'
 import * as path from 'node:path'
 import { fork } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -51,6 +52,9 @@ const clientMigrationsFolder = new URL('../drizzle/client', import.meta.url)
  */
 
 /**
+ * Uses the deprecated names for allowConnections() and closeConnections(),
+ * because managers from older versions only have those.
+ *
  * @param {ReadonlyArray<ConnectableManager>} managers
  * @returns {() => Promise<void>}
  */
@@ -75,6 +79,23 @@ export function connectPeers(managers) {
       )
     )
   }
+}
+
+/**
+ * Whether something accepts TCP connections on a local port
+ *
+ * @param {number} port
+ * @returns {Promise<boolean>}
+ */
+export function isListening(port) {
+  return new Promise((resolve) => {
+    const socket = net.connect(port, '127.0.0.1')
+    socket.once('connect', () => {
+      socket.destroy()
+      resolve(true)
+    })
+    socket.once('error', () => resolve(false))
+  })
 }
 
 /**
