@@ -292,7 +292,8 @@ yes, update it.
   it, until `allowConnections()`, no server is connected to, `connectLocalPeer()` does
   nothing, and each open connection is closed once every open project has finished with
   that device. `connectPeers()` in `test-e2e/utils.js` disconnects with it, so a test that
-  syncs with a server after disconnecting peers must call `allowConnections()` first. The
+  syncs with a server after disconnecting peers must call `allowConnections()` first
+  (`createProjectPair()` does). The
   manager only closes connections that came through local discovery: to test
   `closeConnections()` mid-transfer connect two managers through `createTcpRelay()`
   (`test-e2e/controllable-wire.js`), not `connectProjectsControllably()`.
