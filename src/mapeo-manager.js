@@ -219,6 +219,8 @@ export class MapeoManager extends TypedEmitter {
   #listenForInviteLinks = false
   /** @type {undefined | import('p-defer').DeferredPromise<void>} */
   #pendingClose
+  /** @type {undefined | ReturnType<typeof setTimeout>} */
+  #graceTimer
 
   /**
    * @param {Object} opts
@@ -1212,8 +1214,7 @@ export class MapeoManager extends TypedEmitter {
    */
   async allowConnections() {
     this.#connectionsAllowed = true
-    this.#pendingClose?.resolve()
-    this.#pendingClose = undefined
+    this.#settleClose()
     for (const project of this.#activeProjects.values()) {
       project.$sync[kSetConnectionsAllowed](true)
     }
@@ -1238,11 +1239,13 @@ export class MapeoManager extends TypedEmitter {
    * moved for 30 seconds. A connection to a local device is closed when that
    * holds in every open project. Whether data sync is on does not change, so
    * it carries on after {@link allowConnections}. Connections over the
-   * internet are closed at once.
+   * internet are closed at once, and so is a connection to a device that has
+   * only just connected, if no project has started to sync with it or data
+   * sync has yet to start with it.
    *
    * @param {object} [opts]
    * @param {number} [opts.graceMs] Close whatever is still open after this
-   * many milliseconds. By default there is no limit.
+   * many milliseconds. By default there is no limit. The last call sets it.
    * @returns {Promise<void>} Resolves once every connection is closed, or
    * when {@link allowConnections} is called.
    */
@@ -1255,14 +1258,10 @@ export class MapeoManager extends TypedEmitter {
     for (const project of this.#activeProjects.values()) {
       project.$sync[kSetConnectionsAllowed](false)
     }
-    // Set once every project knows: one that does not would count as finished
-    const pendingClose = (this.#pendingClose ??= pDefer())
-    this.#closeFinishedConnections()
-
-    /** @type {undefined | ReturnType<typeof setTimeout>} */
-    let graceTimer
+    const { promise } = (this.#pendingClose ??= pDefer())
+    clearTimeout(this.#graceTimer)
     if (graceMs !== undefined) {
-      graceTimer = setTimeout(() => {
+      this.#graceTimer = setTimeout(() => {
         for (const connection of this.#localDiscovery.connections) {
           connection.destroy()
         }
@@ -1271,11 +1270,8 @@ export class MapeoManager extends TypedEmitter {
         }
       }, graceMs)
     }
-    await Promise.all([
-      pendingClose.promise.then(() => clearTimeout(graceTimer)),
-      listenerClosed,
-      internetClosed,
-    ])
+    this.#closeFinishedConnections()
+    await Promise.all([promise, listenerClosed, internetClosed])
   }
 
   /**
@@ -1292,8 +1288,12 @@ export class MapeoManager extends TypedEmitter {
         connection.destroy()
       }
     }
-    if (!isClosed) return
-    this.#pendingClose.resolve()
+    if (isClosed) this.#settleClose()
+  }
+
+  #settleClose() {
+    clearTimeout(this.#graceTimer)
+    this.#pendingClose?.resolve()
     this.#pendingClose = undefined
   }
 
