@@ -95,3 +95,23 @@ export function isSyncedWithPeer(state, { peerId }, namespaces) {
   }
   return true
 }
+
+/**
+ * Nothing can move between us and this peer in the given namespaces: in each
+ * one it is not blocked in, it is either not replicating with us or has
+ * nothing wanted either way. Used to finish with a peer after stop().
+ *
+ * @param {State} state
+ * @param {Pick<PeerSyncController, 'peerId' | 'syncCapability'>} peer
+ * @param {ReadonlyArray<Namespace>} namespaces
+ */
+export function isPeerFinished(state, { peerId, syncCapability }, namespaces) {
+  for (const ns of namespaces) {
+    if (syncCapability[ns] === 'blocked') continue
+    const remoteState = getOwn(state[ns].remoteStates, peerId)
+    if (!remoteState || remoteState.status === 'stopped') continue
+    if (remoteState.status === 'starting') return false
+    if (remoteState.want || remoteState.wanted) return false
+  }
+  return true
+}
