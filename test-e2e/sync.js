@@ -1054,6 +1054,36 @@ for (const deviceWithData of /** @type {const} */ (['starter', 'other'])) {
   })
 }
 
+test('a peer that creates data but never starts data sync does not keep sync on', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const { invitor, invitee, invitorProject, inviteeProject } =
+    await createProjectPair(t)
+  const disconnect = connectPeers([invitor, invitee])
+  t.after(disconnect)
+  await waitForSync([invitorProject, inviteeProject], 'initial')
+
+  invitorProject.$sync.start({ stopAfterIdleMs: 60_000 })
+  for (const count of [1, 2]) {
+    await clock.tickAsync(25_000)
+    await inviteeProject.observation.create(valueOf(generate('observation')[0]))
+    await waitForPeerData(
+      invitorProject,
+      invitee.deviceId,
+      (data) => data.wanted >= count
+    )
+  }
+  assert.equal(invitorProject.$sync.getState().data.status, 'syncing')
+
+  await clock.tickAsync(15_000)
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopped',
+    'stopped at the idle time, though the invitor learned of new data 15 s before'
+  )
+})
+
 test('data sync stops after 5 minutes idle by default, with nobody connected', async (t) => {
   const clock = FakeTimers.install({ shouldAdvanceTime: true })
   t.after(() => clock.uninstall())
