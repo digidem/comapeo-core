@@ -7,7 +7,7 @@ import { temporaryDirectoryTask } from 'tempy'
 import StreamZip from 'node-stream-zip'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createReadStream } from 'node:fs'
+import { createReadStream, readFileSync } from 'node:fs'
 
 import {
   connectPeers,
@@ -564,3 +564,88 @@ async function setupProject(
 
   return { project, projectId, observations, tracks }
 }
+
+test('Project export observations and tracks to CSV files', async (t) => {
+  const manager = createManager('csv-export', t)
+  await manager.setDeviceInfo({ name: 'TestDevice', deviceType: 'desktop' })
+
+  const projectId = await manager.createProject({ name: 'CSV export test' })
+  const project = await manager.getProject(projectId)
+
+  const presetValue = valueOf(generate('preset')[0])
+  presetValue.name = 'Water Pumps'
+  const preset = await project.preset.create(presetValue)
+
+  const observationValue = valueOf(generate('observation')[0])
+  observationValue.lat = 10.5
+  observationValue.lon = 20.3
+  observationValue.metadata = undefined
+  observationValue.tags = { notes: 'a "quoted", note' }
+  observationValue.presetRef = {
+    docId: preset.docId,
+    versionId: preset.versionId,
+  }
+  observationValue.attachments = []
+  const observation = await project.observation.create(observationValue)
+
+  const trackValue = valueOf(generate('track')[0])
+  trackValue.locations = /** @type {typeof trackValue.locations} */ ([
+    {
+      timestamp: new Date().toISOString(),
+      mocked: true,
+      coords: { latitude: 10, longitude: 20 },
+    },
+    {
+      timestamp: new Date().toISOString(),
+      mocked: true,
+      coords: { latitude: 10.5, longitude: 20.5 },
+    },
+  ])
+  trackValue.observationRefs = [
+    { docId: observation.docId, versionId: observation.versionId },
+  ]
+  trackValue.presetRef = { docId: preset.docId, versionId: preset.versionId }
+  trackValue.tags = {}
+  const track = await project.track.create(trackValue)
+
+  await temporaryDirectoryTask(async (dir) => {
+    const filePaths = await project.exportCSVFile(dir)
+    assert.equal(filePaths.length, 2, 'one CSV file per selected type')
+
+    const obsCsvPath = filePaths.find((p) => p.includes('_Obsvns_'))
+    const tracksCsvPath = filePaths.find((p) => p.includes('_Tracks_'))
+    assert.ok(obsCsvPath, 'observation CSV file was written')
+    assert.ok(tracksCsvPath, 'track CSV file was written')
+
+    const obsCsv = readFileSync(obsCsvPath, 'utf-8')
+    assert.ok(obsCsv.startsWith('\uFEFF'), 'obs CSV starts with UTF-8 BOM')
+    const obsLines = obsCsv.slice(1).split('\r\n')
+    assert.equal(
+      obsLines[0],
+      'docId,createdAt,updatedAt,lat,lon,categoryId,category,authorId,author,updateAuthorId,updateAuthor,notes,attachment_count,wkt'
+    )
+    assert.equal(obsLines.length, 2, 'header plus one row per observation')
+    const obsRow = obsLines[1]
+    assert.ok(obsRow.startsWith(observation.docId))
+    assert.ok(obsRow.includes(`,Water Pumps,`), 'category name is resolved')
+    assert.ok(obsRow.includes(`,TestDevice,`), 'author name is resolved')
+    assert.ok(obsRow.endsWith('POINT(20.3 10.5)'), 'wkt column is a WKT point')
+    assert.ok(
+      obsRow.includes('"a ""quoted"", note"'),
+      'special characters are escaped'
+    )
+
+    const tracksCsv = readFileSync(tracksCsvPath, 'utf-8')
+    const trackLines = tracksCsv.slice(1).split('\r\n')
+    assert.equal(
+      trackLines[0],
+      'docId,createdAt,updatedAt,lat,lon,categoryId,category,authorId,author,updateAuthorId,updateAuthor,notes,attachment_count,location_count,obs_count,wkt'
+    )
+    assert.equal(trackLines.length, 2, 'header plus one row per track')
+    assert.ok(trackLines[1].startsWith(track.docId))
+    assert.ok(
+      trackLines[1].endsWith('"LINESTRING(20 10, 20.5 10.5)"'),
+      'wkt column is a WKT linestring'
+    )
+  })
+})

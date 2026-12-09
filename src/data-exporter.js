@@ -7,8 +7,21 @@ import mime from 'mime/lite'
 import { Readable, pipelinePromise } from 'streamx'
 
 import { buildBlobId } from './utils.js'
-import { GeoJSONExportError } from './errors.js'
+import { CSVExportError, GeoJSONExportError, ZipExportError } from './errors.js'
 import { Logger } from './logger.js'
+import {
+  OBS_CSV_CORE_COLUMNS,
+  OBS_CSV_LAST_COLUMNS,
+  TRACK_CSV_CORE_COLUMNS,
+  TRACK_CSV_LAST_COLUMNS,
+  csvColumns,
+  csvStream,
+  getObservationCoordinates,
+  makeBaseDocFields,
+  makeDerivedNameFields,
+  makeObservationCSVRow,
+  makeTrackCSVRow,
+} from './lib/csv.js'
 import ensureError from 'ensure-error'
 
 /** @import { Observation, Track } from '@comapeo/schema' */
@@ -112,6 +125,24 @@ export class DataExporter {
   }
 
   /**
+   * Resolve the human-readable name fields for a doc: the preset (category)
+   * name and the creator/updater device names.
+   * @param {{ presetRef?: { docId: string }, createdBy?: string, updatedBy?: string }} doc
+   * @returns {Promise<{ categoryName?: string, authorName?: string, updateAuthorName?: string }>}
+   */
+  async #resolveDocNames({ presetRef, createdBy, updatedBy }) {
+    return {
+      categoryName: presetRef
+        ? await this.#getPresetName(presetRef.docId)
+        : undefined,
+      authorName: createdBy ? await this.#getDeviceName(createdBy) : undefined,
+      updateAuthorName: updatedBy
+        ? await this.#getDeviceName(updatedBy)
+        : undefined,
+    }
+  }
+
+  /**
    * @param {DataExporterDependencies} deps
    */
   constructor({
@@ -162,21 +193,9 @@ export class DataExporter {
         })
       )
 
-      const categoryName = observation.presetRef
-        ? await this.#getPresetName(observation.presetRef.docId)
-        : undefined
-      const authorName = observation.createdBy
-        ? await this.#getDeviceName(observation.createdBy)
-        : undefined
-      const updateAuthorName = observation.updatedBy
-        ? await this.#getDeviceName(observation.updatedBy)
-        : undefined
-
       const feature = makeObservationFeature(observation, {
         attachmentNames,
-        categoryName,
-        authorName,
-        updateAuthorName,
+        ...(await this.#resolveDocNames(observation)),
       })
       const comma = first ? '' : ','
       first = false
@@ -206,21 +225,10 @@ export class DataExporter {
         )
       )
 
-      const categoryName = track.presetRef
-        ? await this.#getPresetName(track.presetRef.docId)
-        : undefined
-      const authorName = track.createdBy
-        ? await this.#getDeviceName(track.createdBy)
-        : undefined
-      const updateAuthorName = track.updatedBy
-        ? await this.#getDeviceName(track.updatedBy)
-        : undefined
-
-      const feature = makeTrackFeature(track, {
-        categoryName,
-        authorName,
-        updateAuthorName,
-      })
+      const feature = makeTrackFeature(
+        track,
+        await this.#resolveDocNames(track)
+      )
       const comma = first ? '' : ','
       first = false
       yield b4a.from(`${comma}\n      ` + JSON.stringify(feature) + '\n')
@@ -513,7 +521,115 @@ export class DataExporter {
       await pipelinePromise(source, sink)
       return filePath
     } catch (e) {
-      throw new GeoJSONExportError({ cause: e })
+      throw new ZipExportError({ cause: e })
+    }
+  }
+
+  /**
+   * Export observations and/or tracks as QGIS-compatible CSV files. One file
+   * is written per selected type. Files use CRLF line endings, a UTF-8 BOM and
+   * a `wkt` geometry column, so QGIS can load them as delimited text layers
+   * with geometry type WKT.
+   * @param {string} exportFolder Path to save the files. The file names are auto-generated
+   * @param {ExportOptions} [options]
+   * @returns {Promise<string[]>} Full paths of the exported files
+   */
+  async exportCSVFile(
+    exportFolder,
+    { observations = true, tracks = true, lang } = {}
+  ) {
+    /** @type {string[]} */
+    const filePaths = []
+
+    if (observations) {
+      filePaths.push(
+        await this.#exportCsvTable(exportFolder, {
+          prefix: 'Obsvns',
+          docs: await this.#observations.getMany({ lang }),
+          makeRow: makeObservationCSVRow,
+          coreColumns: OBS_CSV_CORE_COLUMNS,
+          lastColumns: OBS_CSV_LAST_COLUMNS,
+          skippedLabel: 'observations without valid point coordinates',
+        })
+      )
+    }
+
+    if (tracks) {
+      filePaths.push(
+        await this.#exportCsvTable(exportFolder, {
+          prefix: 'Tracks',
+          docs: await this.#tracks.getMany({ lang }),
+          makeRow: makeTrackCSVRow,
+          coreColumns: TRACK_CSV_CORE_COLUMNS,
+          lastColumns: TRACK_CSV_LAST_COLUMNS,
+          skippedLabel: 'tracks without valid locations',
+        })
+      )
+    }
+
+    return filePaths
+  }
+
+  /**
+   * Build CSV rows from docs, logging how many were skipped, and write a
+   * single CSV file for them.
+   * @template TDoc
+   * @param {string} exportFolder
+   * @param {object} options
+   * @param {string} options.prefix The export type part of the file name
+   * @param {(TDoc & { presetRef?: { docId: string }, createdBy?: string, updatedBy?: string })[]} options.docs The docs to export
+   * @param {(doc: TDoc, names: {categoryName?: string, authorName?: string, updateAuthorName?: string}) => import('./lib/csv.js').CsvRow | null} options.makeRow Build a row from a doc and resolved names
+   * @param {string[]} options.coreColumns
+   * @param {string[]} options.lastColumns
+   * @param {string} options.skippedLabel What to call skipped docs in log messages
+   * @returns {Promise<string>} Full path of the written file
+   */
+  async #exportCsvTable(
+    exportFolder,
+    { prefix, docs, makeRow, coreColumns, lastColumns, skippedLabel }
+  ) {
+    /** @type {import('./lib/csv.js').CsvRow[]} */
+    const rows = []
+    let skipped = 0
+    for (const doc of docs) {
+      const row = makeRow(doc, await this.#resolveDocNames(doc))
+      if (row === null) {
+        skipped += 1
+        continue
+      }
+      rows.push(row)
+    }
+    if (skipped) {
+      this.#l.log(`Skipped ${skipped} ${skippedLabel} during CSV export`)
+    }
+    const base = await this.#exportPrefix(prefix)
+    return this.#writeCsvFile(
+      exportFolder,
+      base + '.csv',
+      rows,
+      coreColumns,
+      lastColumns
+    )
+  }
+
+  /**
+   * @param {string} exportFolder
+   * @param {string} fileName
+   * @param {import('./lib/csv.js').CsvRow[]} rows
+   * @param {string[]} coreColumns
+   * @param {string[]} lastColumns
+   * @returns {Promise<string>} Full path of the written file
+   */
+  async #writeCsvFile(exportFolder, fileName, rows, coreColumns, lastColumns) {
+    const columns = csvColumns(rows, coreColumns, lastColumns)
+    const filePath = path.join(exportFolder, fileName)
+    const source = Readable.from(csvStream(rows, columns))
+    const sink = fs.createWriteStream(filePath)
+    try {
+      await pipelinePromise(source, sink)
+      return filePath
+    } catch (e) {
+      throw new CSVExportError({ cause: e })
     }
   }
 }
@@ -546,28 +662,14 @@ export function makeObservationFeature(
   observation,
   { attachmentNames, authorName, categoryName, updateAuthorName } = {}
 ) {
-  const { lat, lon } = observation
-
-  const metadataCoords = observation.metadata?.position?.coords
-  const altitude = metadataCoords?.altitude
+  const coordinates = getObservationCoordinates(observation)
 
   /** @type {[number, number] | [number, number, number] | null} */
-  let coordinates = null
-
-  if (typeof lat === 'number' && typeof lon === 'number') {
-    coordinates =
-      typeof altitude === 'number' ? [lon, lat, altitude] : [lon, lat]
-  } else {
-    if (
-      typeof metadataCoords?.latitude === 'number' &&
-      typeof metadataCoords?.longitude === 'number'
-    ) {
-      coordinates =
-        typeof altitude === 'number'
-          ? [metadataCoords.longitude, metadataCoords.latitude, altitude]
-          : [metadataCoords.longitude, metadataCoords.latitude]
-    }
-  }
+  const geometryCoordinates = coordinates
+    ? typeof coordinates.altitude === 'number'
+      ? [coordinates.lon, coordinates.lat, coordinates.altitude]
+      : [coordinates.lon, coordinates.lat]
+    : null
 
   const properties = extractFeatureProperties(observation)
 
@@ -577,16 +679,21 @@ export function makeObservationFeature(
     })
   }
 
-  if (categoryName) {
-    properties.$category = categoryName
+  const names = makeDerivedNameFields({
+    categoryName,
+    authorName,
+    updateAuthorName,
+  })
+  if (names.category) {
+    properties.$category = names.category
   }
 
-  if (authorName) {
-    properties.$author = authorName
+  if (names.author) {
+    properties.$author = names.author
   }
 
-  if (updateAuthorName) {
-    properties.$updateAuthor = updateAuthorName
+  if (names.updateAuthor) {
+    properties.$updateAuthor = names.updateAuthor
   }
 
   /** @type {ObservationFeature} */
@@ -594,7 +701,9 @@ export function makeObservationFeature(
     type: 'Feature',
     properties,
     $comapeo: observation,
-    geometry: coordinates ? { type: 'Point', coordinates } : null,
+    geometry: geometryCoordinates
+      ? { type: 'Point', coordinates: geometryCoordinates }
+      : null,
   }
 
   return feature
@@ -629,16 +738,21 @@ export function makeTrackFeature(
       .join(',')
   }
 
-  if (categoryName) {
-    properties.$category = categoryName
+  const names = makeDerivedNameFields({
+    categoryName,
+    authorName,
+    updateAuthorName,
+  })
+  if (names.category) {
+    properties.$category = names.category
   }
 
-  if (authorName) {
-    properties.$author = authorName
+  if (names.author) {
+    properties.$author = names.author
   }
 
-  if (updateAuthorName) {
-    properties.$updateAuthor = updateAuthorName
+  if (names.updateAuthor) {
+    properties.$updateAuthor = names.updateAuthor
   }
 
   return {
@@ -654,25 +768,25 @@ export function makeTrackFeature(
  * @returns {FeatureProperties}
  */
 function extractFeatureProperties(doc) {
-  const { docId, createdAt, updatedAt } = doc
+  const base = makeBaseDocFields(doc)
 
   /** @type {FeatureProperties} */
   const properties = {
-    $id: docId,
-    $createdAt: createdAt,
-    $updatedAt: updatedAt,
+    $id: base.docId,
+    $createdAt: base.createdAt,
+    $updatedAt: base.updatedAt,
   }
 
-  if (doc.presetRef) {
-    properties.$categoryId = doc.presetRef.docId
+  if (base.categoryId) {
+    properties.$categoryId = base.categoryId
   }
 
-  if (doc.createdBy) {
-    properties.$authorId = doc.createdBy
+  if (base.authorId) {
+    properties.$authorId = base.authorId
   }
 
-  if (doc.updatedBy) {
-    properties.$updateAuthorId = doc.updatedBy
+  if (base.updateAuthorId) {
+    properties.$updateAuthorId = base.updateAuthorId
   }
 
   for (const [key, value] of Object.entries(doc.tags)) {
