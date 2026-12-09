@@ -7,7 +7,7 @@ import mime from 'mime/lite'
 import { Readable, pipelinePromise } from 'streamx'
 
 import { buildBlobId } from './utils.js'
-import { CSVExportError, GeoJSONExportError } from './errors.js'
+import { CSVExportError, GeoJSONExportError, ZipExportError } from './errors.js'
 import { Logger } from './logger.js'
 import {
   OBS_CSV_CORE_COLUMNS,
@@ -521,7 +521,7 @@ export class DataExporter {
       await pipelinePromise(source, sink)
       return filePath
     } catch (e) {
-      throw new GeoJSONExportError({ cause: e })
+      throw new ZipExportError({ cause: e })
     }
   }
 
