@@ -679,6 +679,8 @@ export class MapeoManager extends TypedEmitter {
       if (this.#activeProjects.get(projectPublicId) === project) {
         this.#activeProjects.delete(projectPublicId)
       }
+      // A closed project emits no more sync state
+      this.#closeFinishedConnections()
     })
 
     // 7. Load config, if relevant
@@ -768,6 +770,8 @@ export class MapeoManager extends TypedEmitter {
       if (this.#activeProjects.get(projectPublicId) === project) {
         this.#activeProjects.delete(projectPublicId)
       }
+      // A closed project emits no more sync state
+      this.#closeFinishedConnections()
     })
 
     return project

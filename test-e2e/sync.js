@@ -1007,6 +1007,19 @@ test('closeConnections() closes a connection at once when nothing is left to syn
   assert(!(await isConnected(invitor, invitee)), 'connection is closed')
 })
 
+test('closing a project settles a closeConnections() that is waiting for it', async (t) => {
+  const pair = await createProjectPair(t)
+  const { invitor, invitee, invitorProject } = pair
+  await seedProjectBlobs(invitorProject, t, { photoCount: 20, audioCount: 0 })
+  const { relay } = await connectThroughRelay(t, pair)
+  await startSyncAndHoldMidTransfer(t, pair, { want: true, link: relay })
+
+  const closed = invitor.closeConnections()
+  await invitorProject.close()
+  await settlesBeforeStall(closed)
+  assert(!(await isConnected(invitor, invitee)), 'connection is closed')
+})
+
 test('data sync is still on after closing and allowing connections, unless it has been idle for too long', async (t) => {
   const clock = FakeTimers.install({ shouldAdvanceTime: true })
   t.after(() => clock.uninstall())
