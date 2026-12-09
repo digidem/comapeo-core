@@ -43,6 +43,13 @@ test('an invite is sent while another device is still opening its connection', a
     invitee.invite.accept({ inviteId }).catch(() => {})
   })
 
+  t.after(() =>
+    Promise.all(
+      [invitor, invitee].map((manager) =>
+        manager.stopLocalPeerDiscoveryServer({ force: true })
+      )
+    )
+  )
   const invitorAddress = await invitor.startLocalPeerDiscoveryServer()
   const { name, port } = await invitee.startLocalPeerDiscoveryServer()
   invitor.connectLocalPeer({ address: '127.0.0.1', name, port })
