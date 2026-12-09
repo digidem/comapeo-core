@@ -1,0 +1,92 @@
+# Runs test-e2e/server.js against released comapeo-cloud images in docker, so a
+# core change is checked against the server versions that may be deployed.
+
+name: Server e2e released images test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # Explicit bash runs with -eo pipefail
+    shell: bash
+
+jobs:
+  # A core release should have been tested against every supported server
+  # release, so this fails on release PRs while the list is out of date. On
+  # other PRs it only warns, so that a comapeo-cloud release does not block
+  # unrelated work. server-images.yml opens a pull request to update the list.
+  image-list:
+    name: Server image list is up to date
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          LEVEL: ${{ startsWith(github.head_ref, 'release/') && 'error' || 'warning' }}
+        run: |
+          status=0
+          scripts/update-server-images.sh --check || status=$?
+          case $status in
+            0) exit 0 ;;
+            1) echo "::$LEVEL::test-e2e/server-images.json is missing a comapeo-cloud release; see this step's log" ;;
+            *) echo "::$LEVEL::Could not check test-e2e/server-images.json; see this step's log" ;;
+          esac
+          [ "$LEVEL" = warning ]
+
+  images:
+    name: Read the server image list
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      images: ${{ steps.read.outputs.images }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        run: |
+          images=$(jq -c 'map("ghcr.io/digidem/comapeo-cloud:" + .)' test-e2e/server-images.json)
+          echo "images=$images" >> "$GITHUB_OUTPUT"
+
+  server-release-e2e:
+    name: Server e2e test (${{ matrix.image }})
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.images.outputs.images) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: npm ci
+      - run: npm run build --if-present
+      - name: Run server tests
+        env:
+          LOCAL_SERVER_IMAGE: ${{ matrix.image }}
+        run: node --test --test-force-exit test-e2e/server.js
+
+  # One name for the ruleset to require, whatever images are in the list. It
+  # runs even when the jobs above fail, because a skipped required check passes.
+  server-release-e2e-result:
+    name: Server e2e released images
+    needs: [images, server-release-e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          IMAGES: ${{ needs.images.result }}
+          TESTS: ${{ needs.server-release-e2e.result }}
+        run: |
+          echo "Image list: $IMAGES, server tests: $TESTS"
+          [ "$IMAGES" = success ] && [ "$TESTS" = success ]
