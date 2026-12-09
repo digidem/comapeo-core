@@ -834,6 +834,19 @@ test('closeConnections() with graceMs disconnects a server that has not finished
   )
 })
 
+test('closing a project settles a closeConnections() that is waiting for its server', async (t) => {
+  const context = await createRelayedManagerWithServer(t)
+  const { manager, project, websockets } = context
+  await seedProjectBlobs(project, t, { photoCount: 20, audioCount: 0 })
+  await startSyncAndHoldMidUpload(context)
+
+  let isSettled = false
+  manager.closeConnections().then(() => (isSettled = true))
+  await project.close()
+  await waitFor(() => isSettled, { message: 'closeConnections() to resolve' })
+  assert.equal(websockets[0].readyState, WebSocket.CLOSED)
+})
+
 test('connectServers() syncs config with the server, then disconnects by itself', async (t) => {
   const { project, projectId, server, serverDeviceId, websockets } =
     await createRelayedManagerWithServer(t)
