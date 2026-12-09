@@ -424,6 +424,44 @@ test('invite over internet is refused while connections are closed, and works on
   await onInviteRedeemAttempt
 })
 
+test('closeConnections() closes an invite over internet that is in progress', async (t) => {
+  const managers = await createManagers(2, t, 'device_type_unspecified', {
+    useTestnet: true,
+  })
+  const [invitor, invitee] = managers
+
+  const projectId = await invitor.createProject({ name: 'Mapeo' })
+  const project = await invitor.getProject(projectId)
+  const url = await project.$member.createInviteLink({
+    roleId: MEMBER_ROLE_ID,
+  })
+  const { inviteIdString: inviteId } = parseInviteURL(url)
+
+  const onInviteRedeemAttempt = pEvent(invitor, 'invite-link-join-request', {
+    rejectionEvents: ['invite-link-join-request-error'],
+    timeout: 10_000,
+  })
+  const onJoinComplete = awaitJoinComplete(invitee.inviteLinks, inviteId)
+  invitee.inviteLinks.createJoinRequest(url)
+  await onInviteRedeemAttempt
+
+  await Promise.all([
+    // Which error depends on whether the redeem had been acknowledged
+    assert.rejects(
+      onJoinComplete,
+      (err) => {
+        const { code } = ensureKnownError(err)
+        return (
+          code === ConnectionLostError.code ||
+          code === InviteConnectionError.code
+        )
+      },
+      'the invitee lost its connection to the invitor'
+    ),
+    invitor.closeConnections(),
+  ])
+})
+
 test('invite over internet errors if invitor deviceID is invalid', async (t) => {
   const managers = await createManagers(2, t, 'device_type_unspecified', {
     useTestnet: true,

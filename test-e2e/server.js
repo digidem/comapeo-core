@@ -757,6 +757,31 @@ test('a project opened while connections are closed does not connect to servers'
   assert.equal(websockets.length, 0, 'no connection was made to the server')
 })
 
+test('a project created while connections are closed does not connect to servers', async (t) => {
+  let websocketCount = 0
+  const manager = createManager('seed', t, {
+    makeWebsocket(url) {
+      websocketCount++
+      return new WebSocket(url)
+    },
+  })
+  await manager.setDeviceInfo({ name: 'manager', deviceType: 'mobile' })
+  const { serverBaseUrl } = await createLocalTestServer(t)
+
+  await manager.closeConnections()
+  const project = await manager.getProject(
+    await manager.createProject({ name: 'foo' })
+  )
+  await project.$member.addServerPeer(serverBaseUrl, {
+    dangerouslyAllowInsecureConnections: true,
+  })
+  websocketCount = 0
+
+  project.$sync.start()
+  await delay(500)
+  assert.equal(websocketCount, 0, 'no connection was made to the server')
+})
+
 test('a project created while connections are being allowed again connects to servers', async (t) => {
   let websocketCount = 0
   const manager = createManager('seed', t, {
@@ -831,6 +856,31 @@ test('closeConnections() with graceMs disconnects a server that has not finished
   assert(
     seen.last && seen.last.data.want > 0,
     'server still wanted blocks when we disconnected'
+  )
+})
+
+test('closeConnections() straight after a server has presynced still uploads data to it', async (t) => {
+  const context = await createRelayedManagerWithServer(t)
+  const { manager, project, serverDeviceId } = context
+  await seedProjectBlobs(project, t, { photoCount: 5, audioCount: 0 })
+  const seen = trackServerSyncState(project, serverDeviceId)
+
+  project.$sync.start()
+  await waitForServerSyncState(
+    project,
+    serverDeviceId,
+    ({ initial, data }) =>
+      initial.isSyncEnabled &&
+      initial.want + initial.wanted === 0 &&
+      !data.isSyncEnabled
+  )
+  await manager.closeConnections()
+
+  assert(seen.hasOpenedData, 'data sync with the server opened')
+  assert.equal(
+    seen.last?.data.want,
+    0,
+    'server had everything before we disconnected'
   )
 })
 
