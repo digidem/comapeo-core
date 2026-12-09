@@ -202,6 +202,11 @@ streams of that shape.
   plus a catch-all `hypercore/alpha` pair, as in the "cores added to a replication
   stream at different times" test in `test/core-manager.js`.
 - Run one file: `node --test test/data-type.js`.
+- `npm run test:unit` and `npm run test:e2e` fail any test that runs for more than
+  5 minutes (`--test-timeout`) and exit once the tests in a file have finished
+  (`--test-force-exit`), so a hung test, or a failed one that left a server open, fails
+  the run instead of hanging it. A test that sets its own `timeout` keeps it, and
+  `node --test <file>` has neither flag.
 
 ## Code Style
 
