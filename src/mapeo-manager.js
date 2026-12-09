@@ -39,7 +39,6 @@ import {
   timeoutPromise,
   validateMapShareExtension,
 } from './utils.js'
-import { openedNoiseSecretStream } from './lib/noise-secret-stream-helpers.js'
 /** @import {AuthedNoiseStream} from './lib/noise-secret-stream-helpers.js' */
 import { omit } from './lib/omit.js'
 import { RandomAccessFilePool } from './core-manager/random-access-file-pool.js'
@@ -48,7 +47,6 @@ import IconServerPlugin from './fastify-plugins/icons.js'
 import { plugin as MapServerPlugin } from './fastify-plugins/maps.js'
 import { getFastifyServerAddress } from './fastify-plugins/utils.js'
 import { LocalPeers } from './local-peers.js'
-import { peerIdFromNoise } from './lib/noise-secret-stream-helpers.js'
 import { InviteApi } from './invite/invite-api.js'
 import { LocalDiscovery } from './discovery/local-discovery.js'
 import { Logger } from './logger.js'
@@ -299,7 +297,14 @@ export class MapeoManager extends TypedEmitter {
       )
     })
 
-    this.#localPeers = new LocalPeers({ logger })
+    this.#localPeers = new LocalPeers({
+      logger,
+      getDeviceInfo: () => {
+        const deviceInfo = this.getDeviceInfo()
+        if (!hasSavedDeviceInfo(deviceInfo)) return
+        return { ...deviceInfo, features: RPC_FEATURES }
+      },
+    })
     this.#localPeers.on('peers', (peers) => {
       this.emit('local-peers', omitPeerProtomux(peers))
     })
@@ -469,33 +474,6 @@ export class MapeoManager extends TypedEmitter {
     const replicationStream = this.#localPeers.connect(noiseStream)
 
     noiseStream.resume()
-
-    openedNoiseSecretStream(noiseStream)
-      .then((openedNoiseStream) => {
-        if (openedNoiseStream.destroyed) return
-
-        const deviceInfo = this.getDeviceInfo()
-        if (!hasSavedDeviceInfo(deviceInfo)) return
-
-        const deviceInfoToSend = {
-          ...deviceInfo,
-          features: RPC_FEATURES,
-        }
-
-        const peerId = peerIdFromNoise(
-          /** @type {AuthedNoiseStream} */ (openedNoiseStream)
-        )
-
-        return this.#localPeers.sendDeviceInfo(peerId, deviceInfoToSend)
-      })
-      .catch((e) => {
-        // Ignore error but log
-        this.#l.log(
-          'Failed to send device info to peer %h, error: %s',
-          noiseStream.remotePublicKey,
-          e.message
-        )
-      })
 
     return replicationStream
   }
