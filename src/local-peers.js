@@ -918,8 +918,13 @@ export class LocalPeers extends TypedEmitter {
   #waitForPendingConnections(deviceId) {
     const pending = []
     for (const opening of this.#opening) {
-      // Not known yet, so it may be to this device
-      if (opening.deviceId === undefined || opening.deviceId === deviceId) {
+      if (opening.deviceId === deviceId) {
+        pending.push(opening.promise)
+      }
+      // Only in unit tests, which connect streams before the Noise handshake.
+      // In the app, local discovery hands over a connection once the
+      // handshake is done, so its device is always known.
+      if (opening.deviceId === undefined) {
         pending.push(opening.promise)
       }
     }
