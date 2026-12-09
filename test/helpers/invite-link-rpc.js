@@ -5,6 +5,7 @@ import { PeerNotFoundError } from '../../src/errors.js'
  * @typedef {object} MockInviteLinkRPCOptions
  * @property {TypedEmitter} [inviteApi] If set, redeem emits invite-received on this emitter
  * @property {string} [denyReason] If set, redeem triggers a deny instead of accept
+ * @property {string} [denyProjectId] If set, included in the deny payload (simulates the optional projectId field on DenyInviteOverInternet)
  * @property {boolean} [noResponse] If true, redeem does not emit any response events
  * @property {boolean} [throwOnMarkReady] If true, markReady throws PeerNotFoundError
  */
@@ -20,6 +21,8 @@ export class MockInviteLinkRPC extends TypedEmitter {
   #inviteApi
   /** @type {string|undefined} */
   #denyReason
+  /** @type {string|undefined} */
+  #denyProjectId
   /** @type {boolean} */
   #noResponse
   /** @type {boolean} */
@@ -50,12 +53,14 @@ export class MockInviteLinkRPC extends TypedEmitter {
   constructor({
     inviteApi,
     denyReason,
+    denyProjectId,
     noResponse = false,
     throwOnMarkReady = false,
   } = {}) {
     super()
     this.#inviteApi = inviteApi
     this.#denyReason = denyReason
+    this.#denyProjectId = denyProjectId
     this.#noResponse = noResponse
     this.#throwOnMarkReady = throwOnMarkReady
   }
@@ -82,7 +87,10 @@ export class MockInviteLinkRPC extends TypedEmitter {
     if (!this.#denyReason) {
       this.emit('accepted', { inviteId }, deviceId)
     } else {
-      this.emit('denied', { inviteId, reason: this.#denyReason }, deviceId)
+      /** @type {{ inviteId: Buffer, reason: string, projectId?: string }} */
+      const payload = { inviteId, reason: this.#denyReason }
+      if (this.#denyProjectId) payload.projectId = this.#denyProjectId
+      this.emit('denied', payload, deviceId)
     }
   }
 

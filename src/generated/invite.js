@@ -106,6 +106,9 @@ export var DenyInviteOverInternet = {
         if (message.reason !== DenyInviteOverInternet_DenyReason.unspecified) {
             writer.uint32(16).int32(denyInviteOverInternet_DenyReasonToNumber(message.reason));
         }
+        if (message.projectId !== undefined) {
+            writer.uint32(26).string(message.projectId);
+        }
         return writer;
     },
     decode: function (input, length) {
@@ -127,6 +130,12 @@ export var DenyInviteOverInternet = {
                     }
                     message.reason = denyInviteOverInternet_DenyReasonFromJSON(reader.int32());
                     continue;
+                case 3:
+                    if (tag !== 26) {
+                        break;
+                    }
+                    message.projectId = reader.string();
+                    continue;
             }
             if ((tag & 7) === 4 || tag === 0) {
                 break;
@@ -139,10 +148,11 @@ export var DenyInviteOverInternet = {
         return DenyInviteOverInternet.fromPartial(base !== null && base !== void 0 ? base : {});
     },
     fromPartial: function (object) {
-        var _a, _b;
+        var _a, _b, _c;
         var message = createBaseDenyInviteOverInternet();
         message.inviteId = (_a = object.inviteId) !== null && _a !== void 0 ? _a : Buffer.alloc(0);
         message.reason = (_b = object.reason) !== null && _b !== void 0 ? _b : DenyInviteOverInternet_DenyReason.unspecified;
+        message.projectId = (_c = object.projectId) !== null && _c !== void 0 ? _c : undefined;
         return message;
     },
 };

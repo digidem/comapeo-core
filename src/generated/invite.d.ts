@@ -6,6 +6,11 @@ export interface RedeemInviteOverInternet {
 export interface DenyInviteOverInternet {
     inviteId: Buffer;
     reason: DenyInviteOverInternet_DenyReason;
+    /**
+     * Populated only when reason == already_joined, so the joiner can surface
+     * which project the peer is already a member of.
+     */
+    projectId?: string | undefined;
 }
 export declare const DenyInviteOverInternet_DenyReason: {
     readonly unspecified: "unspecified";

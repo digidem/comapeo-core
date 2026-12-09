@@ -278,16 +278,19 @@ export class InviteLinkRPC extends TypedEmitter {
    * @param {Buffer} inviteId
    * @param {string} deviceId
    * @param {DenyInviteOverInternet_DenyReason} [reason]
+   * @param {string} [projectId] Set when reason is already_joined so the joiner can surface which project the peer already belongs to
    */
   async deny(
     inviteId,
     deviceId,
-    reason = DenyInviteOverInternet_DenyReason.invitor_denied
+    reason = DenyInviteOverInternet_DenyReason.invitor_denied,
+    projectId
   ) {
     const msg = Buffer.from(
       DenyInviteOverInternet.encode({
         inviteId,
         reason,
+        projectId,
       }).finish()
     )
     await this.#sendAndDrain(

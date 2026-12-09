@@ -366,7 +366,8 @@ export class MemberApi extends TypedEmitter {
       await this.#inviteLinkRPC.deny(
         inviteIdBuffer,
         peerId,
-        DenyInviteOverInternet_DenyReason.already_joined
+        DenyInviteOverInternet_DenyReason.already_joined,
+        invite.projectId
       )
       await this.#inviteLinkRPC.disconnect(peerId)
 

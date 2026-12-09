@@ -14,6 +14,9 @@ message DenyInviteOverInternet {
   }
   bytes inviteId = 1;
   DenyReason reason = 2;
+  // Populated only when reason == already_joined, so the joiner can surface
+  // which project the peer is already a member of.
+  optional string projectId = 3;
 }
 
 message AcceptInviteOverInternet {

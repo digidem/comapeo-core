@@ -9,6 +9,11 @@ export interface RedeemInviteOverInternet {
 export interface DenyInviteOverInternet {
   inviteId: Buffer;
   reason: DenyInviteOverInternet_DenyReason;
+  /**
+   * Populated only when reason == already_joined, so the joiner can surface
+   * which project the peer is already a member of.
+   */
+  projectId?: string | undefined;
 }
 
 export const DenyInviteOverInternet_DenyReason = {
@@ -143,6 +148,9 @@ export const DenyInviteOverInternet = {
     if (message.reason !== DenyInviteOverInternet_DenyReason.unspecified) {
       writer.uint32(16).int32(denyInviteOverInternet_DenyReasonToNumber(message.reason));
     }
+    if (message.projectId !== undefined) {
+      writer.uint32(26).string(message.projectId);
+    }
     return writer;
   },
 
@@ -167,6 +175,13 @@ export const DenyInviteOverInternet = {
 
           message.reason = denyInviteOverInternet_DenyReasonFromJSON(reader.int32());
           continue;
+        case 3:
+          if (tag !== 26) {
+            break;
+          }
+
+          message.projectId = reader.string();
+          continue;
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -183,6 +198,7 @@ export const DenyInviteOverInternet = {
     const message = createBaseDenyInviteOverInternet();
     message.inviteId = object.inviteId ?? Buffer.alloc(0);
     message.reason = object.reason ?? DenyInviteOverInternet_DenyReason.unspecified;
+    message.projectId = object.projectId ?? undefined;
     return message;
   },
 };

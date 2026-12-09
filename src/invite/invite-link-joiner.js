@@ -83,6 +83,16 @@ const TERMINAL_STATUSES = new Set(['completed', 'failed'])
  */
 
 /**
+ * A join request failed. The error is always tagged with `inviteId` to
+ * disambiguate concurrent requests; when it is an `AlreadyJoinedError` it
+ * additionally carries the `projectId` the peer is already a member of.
+ *
+ * @typedef {KnownError & { inviteId: string }} GenericJoinRequestError
+ */
+/** @typedef {InstanceType<typeof AlreadyJoinedError> & { inviteId: string, projectId: string }} AlreadyJoinedJoinRequestError */
+/** @typedef {GenericJoinRequestError | AlreadyJoinedJoinRequestError} JoinRequestError */
+
+/**
  * @typedef {object} ConnectPeerOptions
  * @property {number} [timeout]
  * @property {AbortSignal} [signal]
@@ -105,7 +115,7 @@ const TERMINAL_STATUSES = new Set(['completed', 'failed'])
 /**
  * @typedef {object} InviteLinkJoinerEvents
  * @property {(update: JoinRequest) => void} join-request-update
- * @property {(error: KnownError & { inviteId: string }) => void} join-request-error
+ * @property {(error: JoinRequestError) => void} join-request-error
  */
 
 /**
@@ -266,13 +276,18 @@ export class InviteLinkJoiner extends TypedEmitter {
         filter: /** @param {DenyInviteOverInternet} deny */ (deny) =>
           deny.inviteId.equals(inviteIdBuffer),
         signal,
-      }).then(async ({ reason }) => {
+      }).then(async ({ reason, projectId }) => {
         await this.#inviteLinkRPC.denyAck(inviteIdBuffer, identityPublicKeyHex)
         if (reason === DenyInviteOverInternet_DenyReason.unknown_invite_id) {
           throw new UnknownInviteIDError()
         }
         if (reason === DenyInviteOverInternet_DenyReason.already_joined) {
-          throw new AlreadyJoinedError()
+          // Bubble the project id onto the error so the app can name the
+          // project the peer is already a member of. `projectId ?? ''` keeps
+          // the field a string for older inviters that don't send it.
+          throw Object.assign(new AlreadyJoinedError(), {
+            projectId: projectId ?? '',
+          })
         }
         throw new InviteDeniedByInviterError()
       })
@@ -400,16 +415,17 @@ function noop(_x) {}
  */
 /**
  * Wrap a join-flow error as a KnownError carrying the inviteId, so concurrent
- * join requests can be told apart on the `join-request-error` event.
+ * join requests can be told apart on the `join-request-error` event. When the
+ * error is an AlreadyJoinedError, its projectId is preserved.
  *
  * @param {unknown} e
  * @param {string} inviteId
- * @returns {KnownError & { inviteId: string }}
+ * @returns {JoinRequestError}
  */
 function wrapNetworkError(e, inviteId) {
   const err = ensureKnownError(e)
   const wrapped = NETWORK_ERROR_CODES.has(err.code)
     ? new InviteConnectionError({ cause: err })
     : err
-  return Object.assign(wrapped, { inviteId })
+  return /** @type {JoinRequestError} */ (Object.assign(wrapped, { inviteId }))
 }
