@@ -11,13 +11,14 @@ export const APP_PLATFORMS = /** @type {const} */ ([
   'windows',
   'macos',
   'linux',
+  'other',
 ])
 
 /**
  * @typedef {object} AppInfo
  * @property {string} name App name, letters, digits and hyphens, starting with a letter (max 32 characters)
  * @property {string} version App version, letters, digits and `.+-` (max 32 characters)
- * @property {'android' | 'ios' | 'windows' | 'macos' | 'linux'} platform
+ * @property {typeof APP_PLATFORMS[number]} platform
  */
 
 /**
