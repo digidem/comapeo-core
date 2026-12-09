@@ -178,6 +178,12 @@ export const GeoJSONExportError = createErrorClass({
   status: 500,
 })
 
+export const CSVExportError = createErrorClass({
+  code: 'CSV_EXPORT_ERROR',
+  message: 'Unable to export CSV files',
+  status: 500,
+})
+
 export const MissingWriterError = createErrorClass({
   code: 'MISSING_WRITER_ERROR',
   message: 'Could not find a writer for the {namespace} namespace',

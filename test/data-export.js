@@ -1,33 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { generate } from '@mapeo/mock-data'
-import { valueOf } from '@comapeo/schema'
 import {
   makeObservationFeature,
   makeTrackFeature,
 } from '../src/data-exporter.js'
-
-/**
- * Build a valid observation from the mock-data generator plus the stored-doc
- * fields that {@link makeObservationFeature} reads.
- * @param {object} [overrides]
- * @returns {import('@comapeo/schema').Observation & import('../src/datatype/index.js').DerivedDocFields}
- */
-function makeObservation(overrides = {}) {
-  const generated = valueOf(generate('observation')[0])
-  return {
-    ...generated,
-    docId: 'obs-1',
-    versionId: 'v-1',
-    originalVersionId: 'v-1',
-    createdAt: '2024-01-01T00:00:00Z',
-    updatedAt: '2024-01-01T00:00:00Z',
-    links: [],
-    forks: [],
-    deleted: false,
-    ...overrides,
-  }
-}
+import { makeObservation, makeTrack } from './helpers/derived-docs.js'
 
 test('makeObservationFeature returns correct shape', () => {
   const observation = makeObservation({
@@ -169,28 +146,6 @@ test('makeObservationFeature skips attachments when not provided', () => {
   const feature = makeObservationFeature(observation)
   assert.equal(feature.properties.attachment_1, undefined)
 })
-
-/**
- * Build a valid track from the mock-data generator plus the stored-doc fields
- * that {@link makeTrackFeature} reads.
- * @param {object} [overrides]
- * @returns {import('@comapeo/schema').Track & import('../src/datatype/index.js').DerivedDocFields}
- */
-function makeTrack(overrides = {}) {
-  const generated = valueOf(generate('track')[0])
-  return {
-    ...generated,
-    docId: 'track-1',
-    versionId: 'v-1',
-    originalVersionId: 'v-1',
-    createdAt: '2024-01-01T00:00:00Z',
-    updatedAt: '2024-01-01T00:00:00Z',
-    links: [],
-    forks: [],
-    deleted: false,
-    ...overrides,
-  }
-}
 
 test('makeTrackFeature returns correct shape', () => {
   const track = makeTrack({

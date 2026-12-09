@@ -996,6 +996,30 @@ export class MapeoProject extends ReadyResource {
     })
   }
 
+  /**
+   * Export observations and/or tracks as QGIS-compatible CSV files. One file
+   * is written per selected type. The files use CRLF line endings, a UTF-8
+   * BOM and a `wkt` geometry column, so QGIS can load them as delimited text
+   * layers with geometry type WKT.
+   * @param {string} exportFolder Path to save the files. The file names are auto-generated
+   * @param {Object} [options={}]
+   * @param {boolean} [options.observations=true] Whether observations should be exported
+   * @param {boolean} [options.tracks=true] Whether tracks should be exported
+   * @param {string} [options.lang]
+   * @returns {Promise<string[]>} The full paths that the files were exported at
+   */
+  async exportCSVFile(
+    exportFolder,
+    { observations = true, tracks = true, lang } = {}
+  ) {
+    if (this.#hasLeft) throw new ProjectLeftError()
+    return this.#dataExporter.exportCSVFile(exportFolder, {
+      observations,
+      tracks,
+      lang,
+    })
+  }
+
   /** Leave the project and clear the data. Does not re-assign role when already left */
   async [kProjectLeave]() {
     const { roleId } = await this.$getOwnRole()
