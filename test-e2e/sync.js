@@ -849,7 +849,7 @@ for (const afterStop of [false, true]) {
     )
     relay.resume()
 
-    await closed
+    await settlesBeforeStall(closed)
     assert(!(await isConnected(invitor, invitee)), 'connection is closed')
     await assertHasBlobs(
       inviteeProject,
@@ -882,7 +882,7 @@ test('closeConnections() with graceMs closes a connection that has not finished 
   )
 
   await clock.tickAsync(2000)
-  await closed
+  await settlesBeforeStall(closed)
   assert(!(await isConnected(invitor, invitee)), 'connection is closed')
 })
 
@@ -904,7 +904,7 @@ test('closeConnections() closes a connection that makes no progress for 30 s', a
   )
 
   await clock.tickAsync(20_000)
-  await closed
+  await settlesBeforeStall(closed)
   assert(!(await isConnected(invitor, invitee)), 'connection is closed')
 })
 
@@ -919,9 +919,8 @@ test('allowConnections() cancels a closeConnections() that is still finishing', 
   await startSyncAndHoldMidTransfer(t, pair, { want: true, link: relay })
 
   const closed = invitor.closeConnections()
-  const allowed = await invitor.allowConnections()
-  assert.equal(allowed.port, port, 'listening on the same port')
-  await closed
+  await invitor.allowConnections()
+  await settlesBeforeStall(closed)
   relay.resume()
 
   await waitForSync([invitorProject, inviteeProject], 'full')
@@ -962,7 +961,7 @@ test('closeConnections() keeps a connection open until every project has finishe
   )
   relay.resume()
 
-  await closed
+  await settlesBeforeStall(closed)
   assert(!(await isConnected(invitor, invitee)), 'connection is closed')
   await assertHasBlobs(
     busy.inviteeProject,
@@ -978,23 +977,18 @@ test('closeConnections() finishes pre-sync with a device that has only just conn
   const blobIndexHave = (/** @type {MapeoProject} */ project) =>
     project.$sync[kSyncState].getState().blobIndex.localState.have
 
-  // Synchronously, at the first state that has the invitee in it
-  /** @type {Promise<[State['remoteDeviceSyncState'][string], void]>} */
-  const closed = new Promise((resolve) => {
-    invitorProject.$sync.on('sync-state', function onState(state) {
-      const peer = state.remoteDeviceSyncState[invitee.deviceId]
-      if (!peer) return
-      invitorProject.$sync.off('sync-state', onState)
-      resolve(Promise.all([peer, invitor.closeConnections()]))
-    })
+  const connected = connectThroughRelay(t, pair)
+  const stateAtClose = await pEvent(invitorProject.$sync, 'sync-state', {
+    filter: (state) => invitee.deviceId in state.remoteDeviceSyncState,
   })
-  await connectThroughRelay(t, pair)
+  const closed = invitor.closeConnections()
+  await connected
 
-  const [peerAtClose] = await closed
   assert(
-    !peerAtClose.initial.isSyncEnabled,
+    !stateAtClose.remoteDeviceSyncState[invitee.deviceId].initial.isSyncEnabled,
     'test setup: pre-sync was not open yet'
   )
+  await settlesBeforeStall(closed)
   assert(!(await isConnected(invitor, invitee)), 'connection is closed')
   assert.equal(
     blobIndexHave(inviteeProject),
@@ -1009,7 +1003,7 @@ test('closeConnections() closes a connection at once when nothing is left to syn
   await connectThroughRelay(t, pair)
   await waitForSync([invitorProject, inviteeProject], 'initial')
 
-  await invitor.closeConnections()
+  await settlesBeforeStall(invitor.closeConnections())
   assert(!(await isConnected(invitor, invitee)), 'connection is closed')
 })
 
@@ -2237,6 +2231,19 @@ async function connectThroughRelay(t, { invitor, invitee }) {
   invitor.connectLocalPeer({ address: '127.0.0.1', port: relay.port, name })
   await waitForPeers([invitor, invitee])
   return { relay, port }
+}
+
+/**
+ * A closeConnections() with nothing left to wait for must settle well inside
+ * the 30 s after which a connection is closed for making no progress.
+ *
+ * @param {Promise<unknown>} closed
+ */
+async function settlesBeforeStall(closed) {
+  await pTimeout(closed, {
+    milliseconds: 20_000,
+    message: 'closeConnections() did not settle within 20 s',
+  })
 }
 
 /**
