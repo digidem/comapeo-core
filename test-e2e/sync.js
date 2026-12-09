@@ -886,6 +886,32 @@ test('closeConnections() with graceMs closes a connection that has not finished 
   assert(!(await isConnected(invitor, invitee)), 'connection is closed')
 })
 
+test('the last closeConnections() call sets graceMs, for every pending call', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const pair = await createProjectPair(t)
+  const { invitor, invitee, invitorProject } = pair
+  await seedProjectBlobs(invitorProject, t, { photoCount: 20, audioCount: 0 })
+  const { relay } = await connectThroughRelay(t, pair)
+  await startSyncAndHoldMidTransfer(t, pair, { want: true, link: relay })
+
+  const closed = [
+    invitor.closeConnections({ graceMs: 2000 }),
+    invitor.closeConnections(),
+  ]
+  await clock.tickAsync(4000)
+  assert(
+    await isConnected(invitor, invitee),
+    'still connected after the first time, which the second call cleared'
+  )
+
+  closed.push(invitor.closeConnections({ graceMs: 2000 }))
+  await clock.tickAsync(3000)
+  await settlesBeforeStall(Promise.all(closed))
+  assert(!(await isConnected(invitor, invitee)), 'connection is closed')
+})
+
 test('closeConnections() closes a connection that makes no progress for 30 s', async (t) => {
   const clock = FakeTimers.install({ shouldAdvanceTime: true })
   t.after(() => clock.uninstall())
