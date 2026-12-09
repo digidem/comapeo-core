@@ -20,6 +20,13 @@ test('an invite is acknowledged when another device was slow to open its connect
 
   // A third device that completes the Noise handshake with the invitor and
   // then never opens the RPC channel
+  t.after(() =>
+    Promise.all(
+      [invitor, invitee].map((manager) =>
+        manager.stopLocalPeerDiscoveryServer({ force: true })
+      )
+    )
+  )
   const invitorAddress = await invitor.startLocalPeerDiscoveryServer()
   const stuck = new NoiseSecretStream(
     true,
