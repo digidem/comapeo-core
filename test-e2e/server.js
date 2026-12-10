@@ -18,6 +18,7 @@ import {
   createManager,
   createManagers,
   invite,
+  seedProjectBlobs,
   waitForPeers,
   waitForSync,
 } from './utils.js'
@@ -30,6 +31,11 @@ import {
   waitForNoPeersToBeConnected,
   waitForSyncWithServer,
 } from './server-utils.js'
+import { createWebsocketRelay } from './controllable-wire.js'
+import { defaultConfigPath } from '../test/helpers/default-config.js'
+import { waitFor } from '../test/helpers/wait-for.js'
+import FakeTimers from '@sinonjs/fake-timers'
+import { kSyncState } from '../src/sync/sync-api.js'
 import WebSocket from 'ws'
 
 import {
@@ -39,7 +45,10 @@ import {
   NetworkError,
 } from '../src/errors.js'
 
+/** @import { FastifyInstance } from 'fastify' */
 /** @import { MapeoManager } from '../src/mapeo-manager.js' */
+/** @import { MapeoProject } from '../src/mapeo-project.js' */
+/** @import { State as SyncState } from '../src/sync/sync-api.js' */
 
 test('invalid base URLs', async (t) => {
   const manager = createManager('device0', t)
@@ -268,6 +277,29 @@ test("fails if first request succeeds but sync doesn't", async (t) => {
   )
 })
 
+test('a server does not connect to itself when it starts sync', async (t) => {
+  /** @type {string[]} */ const dialled = []
+  const manager = createManager('server', t, {
+    makeWebsocket(url) {
+      dialled.push(url)
+      return new WebSocket(url)
+    },
+  })
+  await manager.setDeviceInfo({
+    name: 'server',
+    deviceType: 'selfHostedServer',
+    selfHostedServerDetails: { baseUrl: 'https://comapeo.example/' },
+  })
+  const project = await manager.getProject(await manager.createProject())
+  const [self] = await project.$member.getMany()
+  assert.equal(self.deviceType, 'selfHostedServer', 'test setup')
+
+  project.$sync.start()
+  project.$sync.connectServers()
+  await delay(200)
+  assert.deepEqual(dialled, [])
+})
+
 test('adding a server peer', async (t) => {
   const manager = createManager('device0', t)
   await manager.setDeviceInfo({ name: 'device0', deviceType: 'mobile' })
@@ -348,7 +380,6 @@ test('adding a server peer and getting stream errors in connectServers', async (
   assert.notEqual(retryWebsocket, failingWebsocket, 'reconnects after an error')
   await pEvent(retryWebsocket, 'open')
 
-  project.$sync.disconnectServers()
   await pEvent(retryWebsocket, 'close')
 })
 
@@ -385,7 +416,6 @@ test(
     // Manager A: create project and add the server to it
     const projectId = await managerA.createProject({ name: 'foo' })
     const managerAProject = await managerA.getProject(projectId)
-    t.after(() => managerAProject.$sync.disconnectServers())
     log(t, 'A addServerPeer')
     await managerAProject.$member.addServerPeer(serverBaseUrl, {
       dangerouslyAllowInsecureConnections: true,
@@ -405,7 +435,6 @@ test(
     log(t, 'invite B')
     await invite({ invitor: managerA, invitees: [managerB], projectId })
     const managerBProject = await managerB.getProject(projectId)
-    t.after(() => managerBProject.$sync.disconnectServers())
 
     // Sync managers to tell Manager B about the server
     const projects = [managerAProject, managerBProject]
@@ -422,14 +451,12 @@ test(
       waitForNoPeersToBeConnected(managerB),
     ])
     managerAProject.$sync.start()
-    managerAProject.$sync.connectServers()
     const observation = await managerAProject.observation.create(
       valueOf(generate('observation')[0])
     )
     const serverDeviceId = await serverDeviceIdPromise
     log(t, 'A waitForSyncWithServer')
     await waitForSyncWithServer(managerAProject, serverDeviceId)
-    managerAProject.$sync.disconnectServers()
     managerAProject.$sync.stop()
     await assert.rejects(
       () => managerBProject.observation.getByDocId(observation.docId),
@@ -437,10 +464,10 @@ test(
     )
 
     // Manager B sees observation after syncing
-    managerBProject.$sync.connectServers()
     managerBProject.$sync.start()
     log(t, 'B waitForSyncWithServer')
     await waitForSyncWithServer(managerBProject, serverDeviceId)
+    managerBProject.$sync.stop()
     assert(
       await managerBProject.observation.getByDocId(observation.docId),
       'manager B now sees data'
@@ -519,7 +546,7 @@ test('removing a server over a slow connection still tells it that it is blocked
   )
 })
 
-test('connecting and then immediately disconnecting (and then immediately connecting again)', async (t) => {
+test('connecting to a server again while it is connecting makes one connection', async (t) => {
   const manager = createManager('seed', t)
   await manager.setDeviceInfo({ name: 'manager', deviceType: 'mobile' })
 
@@ -552,26 +579,15 @@ test('connecting and then immediately disconnecting (and then immediately connec
   )
 
   project.$sync.connectServers()
-  project.$sync.disconnectServers()
+  project.$sync.connectServers()
 
+  await madeAnyRequestToServer.promise
   await delay(500)
 
   assert.strictEqual(
     anyRequestHandler.mock.calls.length,
-    0,
-    'no connection was made to the server'
-  )
-
-  project.$sync.connectServers()
-  project.$sync.disconnectServers()
-  project.$sync.connectServers()
-
-  await madeAnyRequestToServer.promise
-
-  assert.strictEqual(
-    anyRequestHandler.mock.calls.length,
     1,
-    'a connection was made to the server'
+    'one connection was made to the server'
   )
 })
 
@@ -588,7 +604,6 @@ test(
     // Manager A: create project and add the server to it
     const projectId = await managerA.createProject({ name: 'foo' })
     const managerAProject = await managerA.getProject(projectId)
-    t.after(() => managerAProject.$sync.disconnectServers())
 
     // Add Manager B to project
     const disconnectManagers1 = connectPeers(managers)
@@ -602,7 +617,6 @@ test(
       roleId: COORDINATOR_ROLE_ID,
     })
     const managerBProject = await managerB.getProject(projectId)
-    t.after(() => managerBProject.$sync.disconnectServers())
     await disconnectManagers1()
 
     // Both managers add the same server without syncing with each other
@@ -650,6 +664,276 @@ test(
   }
 )
 
+for (const how of ['stop()', 'the idle stop']) {
+  test(`${how} finishes uploading to the server, then disconnects`, async (t) => {
+    const clock = FakeTimers.install({ shouldAdvanceTime: true })
+    t.after(() => clock.uninstall())
+
+    const context = await createRelayedManagerWithServer(t)
+    const { project, serverDeviceId, relay } = context
+    await seedProjectBlobs(project, t, { photoCount: 20, audioCount: 0 })
+    const seen = trackServerSyncState(project, serverDeviceId)
+    await startSyncAndHoldMidUpload(context, { stopAfterIdleMs: 10_000 })
+
+    if (how === 'stop()') project.$sync.stop()
+    else await clock.tickAsync(11_000)
+    assert.equal(
+      project.$sync.getState().data.status,
+      'stopping',
+      'finishing with the server before stopping'
+    )
+    assert(
+      isServerConnected(project, serverDeviceId),
+      'still connected while the server is downloading'
+    )
+
+    relay.resume()
+    await waitForServerGone(context)
+    assert.equal(project.$sync.getState().data.status, 'stopped')
+    assert.equal(
+      seen.last?.data.want,
+      0,
+      'server had everything before we disconnected'
+    )
+  })
+}
+
+test('stopping sync disconnects a server on a dead link 30 s after the last progress', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const context = await createRelayedManagerWithServer(t)
+  const { project, serverDeviceId, websockets } = context
+  await seedProjectBlobs(project, t, { photoCount: 20, audioCount: 0 })
+  const seen = trackServerSyncState(project, serverDeviceId)
+  await startSyncAndHoldMidUpload(context)
+  // Nothing more is read, so the closing handshake is never answered either
+  websockets[0].pause()
+
+  project.$sync.stop()
+  await clock.tickAsync(20_000)
+  assert.equal(
+    websockets[0].readyState,
+    WebSocket.OPEN,
+    'still connected 20 s after stopping with no progress'
+  )
+
+  await clock.tickAsync(20_000)
+  await waitForServerGone(context, { timeout: 5000 })
+  assert.equal(project.$sync.getState().data.status, 'stopped')
+  assert(
+    seen.last && seen.last.data.want > 0,
+    'server still wanted blocks when we disconnected'
+  )
+})
+
+test('servers are not connected to while backgrounded', async (t) => {
+  const { manager, project, websockets } = await createRelayedManagerWithServer(
+    t
+  )
+
+  manager.onBackgrounded()
+  project.$sync.connectServers()
+  project.$sync.start()
+  await delay(500)
+  assert.equal(websockets.length, 0, 'no connection was made to the server')
+  project.$sync.stop()
+})
+
+test('connectServers() syncs config with the server, then disconnects by itself', async (t) => {
+  const { project, projectId, server, serverDeviceId, websockets } =
+    await createRelayedManagerWithServer(t)
+  await project.$importCategories({ filePath: defaultConfigPath })
+  const presets = await project.preset.getMany()
+  const seen = trackServerSyncState(project, serverDeviceId)
+
+  project.$sync.connectServers()
+  await waitForServerGone({ project, serverDeviceId, websockets })
+
+  assert(seen.last, 'server was connected')
+  assert(!seen.hasOpenedData, 'data sync with the server never opened')
+  assert.equal(project.$sync.getState().data.status, 'stopped')
+  assert.equal(websockets.length, 1, 'one connection was made')
+  assert.equal(
+    await countServerPresets(server, projectId, presets.length),
+    presets.length,
+    'server has the config'
+  )
+})
+
+test('connectServers() disconnects a server that never completes the handshake', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const { project, serverDeviceId, relay, websockets } =
+    await createRelayedManagerWithServer(t)
+  // Sync state has settled, so that only connecting can start the wait
+  await waitFor(() => !isServerConnected(project, serverDeviceId))
+  await clock.tickAsync(1000)
+  const seen = trackServerSyncState(project, serverDeviceId)
+
+  // Holds the server's side of the handshake, so it does not become a peer
+  relay.pause()
+  project.$sync.connectServers()
+  await waitFor(() => websockets.length > 0)
+  await clock.tickAsync(20_000)
+  assert(
+    websockets[0].readyState <= WebSocket.OPEN,
+    'still connected 20 s after connecting'
+  )
+
+  // Past the 30 s that we wait for a server making no progress
+  await clock.tickAsync(20_000)
+  await waitForServerGone({ project, serverDeviceId, websockets })
+  assert(!seen.last, 'server never appeared as a peer')
+})
+
+test('connectServers() disconnects a server that has stalled, and progress restarts the wait', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const { project, serverDeviceId, relay, websockets } =
+    await createRelayedManagerWithServer(t)
+  await project.$importCategories({ filePath: defaultConfigPath })
+  const seen = trackServerSyncState(project, serverDeviceId)
+
+  // Holds the server's side of the handshake, so it does not become a peer
+  relay.pause()
+  project.$sync.connectServers()
+  await waitFor(() => websockets.length > 0)
+  const [websocket] = websockets
+  await clock.tickAsync(20_000)
+  assert(
+    !isServerConnected(project, serverDeviceId),
+    'server has not appeared as a peer'
+  )
+  assert(
+    websocket.readyState <= WebSocket.OPEN,
+    'still connected 20 s after connecting with no progress'
+  )
+
+  relay.resume()
+  await waitForServerSyncState(
+    project,
+    serverDeviceId,
+    ({ initial }) => initial.want > 0
+  )
+  relay.pause()
+  await clock.tickAsync(20_000)
+  assert.equal(
+    websocket.readyState,
+    WebSocket.OPEN,
+    'still connected 40 s after connecting, 20 s after the last progress'
+  )
+
+  await clock.tickAsync(20_000)
+  await waitForServerGone({ project, serverDeviceId, websockets })
+  assert(
+    seen.last && seen.last.initial.want > 0,
+    'server still wanted the config when we disconnected'
+  )
+})
+
+test('start() while connectServers() is still syncing keeps the connection and syncs data', async (t) => {
+  const { project, serverDeviceId, websockets } =
+    await createRelayedManagerWithServer(t)
+  await project.$importCategories({ filePath: defaultConfigPath })
+  await seedProjectBlobs(project, t, { photoCount: 5, audioCount: 0 })
+
+  project.$sync.connectServers()
+  await waitForServerSyncState(
+    project,
+    serverDeviceId,
+    ({ initial }) => initial.want > 0
+  )
+  project.$sync.start()
+
+  await waitForServerSyncState(
+    project,
+    serverDeviceId,
+    ({ initial, data }) =>
+      data.isSyncEnabled &&
+      initial.want + initial.wanted + data.want + data.wanted === 0
+  )
+  assert.equal(websockets.length, 1, 'the open connection was used')
+  assert.equal(websockets[0].readyState, WebSocket.OPEN, 'still connected')
+
+  project.$sync.stop()
+  await waitForServerGone({ project, serverDeviceId, websockets })
+})
+
+for (const when of [
+  'before the server connects',
+  'while the server is presyncing',
+]) {
+  test(`stop() straight after start(), ${when}, still disconnects the server`, async (t) => {
+    const { project, serverDeviceId, websockets } =
+      await createRelayedManagerWithServer(t)
+    await project.$importCategories({ filePath: defaultConfigPath })
+    const seen = trackServerSyncState(project, serverDeviceId)
+
+    project.$sync.start()
+    if (when === 'while the server is presyncing') {
+      await waitForServerSyncState(project, serverDeviceId, () => true)
+    }
+    project.$sync.stop()
+
+    await waitForServerGone({ project, serverDeviceId, websockets })
+    assert(seen.last, 'server was connected')
+    assert.equal(
+      seen.last.initial.want,
+      0,
+      'server had finished presync before we disconnected'
+    )
+    assert(!seen.hasOpenedData, 'data sync with the server never opened')
+    assert.equal(project.$sync.getState().data.status, 'stopped')
+    assert.equal(websockets.length, 1, 'one connection was made')
+  })
+}
+
+test('connecting again while a server connection is closing keeps track of the new connection', async (t) => {
+  const { project, serverDeviceId, websockets } =
+    await createRelayedManagerWithServer(t)
+
+  project.$sync.connectServers()
+  await waitFor(() => websockets.length > 0)
+  // Withhold the close event, as when the closing handshake is slow
+  const [closing] = websockets
+  const emit = closing.emit.bind(closing)
+  /** @type {undefined | (() => void)} */
+  let emitClose
+  closing.emit = (event, ...args) => {
+    if (event !== 'close') return emit(event, ...args)
+    emitClose = () => emit(event, ...args)
+    return true
+  }
+  await waitFor(() => emitClose)
+
+  project.$sync.start()
+  await waitFor(() => websockets.length > 1)
+  emitClose?.()
+  await waitForSyncWithServer(project, serverDeviceId)
+
+  project.$sync.stop()
+  await waitFor(() => websockets[1].readyState === WebSocket.CLOSED, {
+    message: 'stop() to close the new connection',
+  })
+})
+
+test('disconnectServers() does nothing', async (t) => {
+  const { project, serverDeviceId, websockets } =
+    await createRelayedManagerWithServer(t)
+
+  project.$sync.start()
+  await waitForSyncWithServer(project, serverDeviceId)
+  project.$sync.disconnectServers()
+  await delay(500)
+  assert.equal(websockets[0].readyState, WebSocket.OPEN, 'still connected')
+
+  project.$sync.stop()
+  await waitForServerGone({ project, serverDeviceId, websockets })
+})
+
 /**
  * @param {WebSocket} ws
  * @param {number} ms
@@ -663,4 +947,152 @@ function delaySends(ws, ms) {
     }, ms)
   }
   return ws
+}
+
+/** @typedef {SyncState['remoteDeviceSyncState'][string]} RemoteDeviceSyncState */
+
+/**
+ * A manager whose server websockets go through a relay that can be paused,
+ * with a project that has a local test server as a member
+ *
+ * @param {import('node:test').TestContext} t
+ */
+async function createRelayedManagerWithServer(t) {
+  const relay = await createWebsocketRelay()
+  t.after(() => relay.close())
+  /** @type {WebSocket[]} */
+  const websockets = []
+  const manager = createManager('seed', t, {
+    makeWebsocket(url) {
+      const websocket = relay.makeWebsocket(url)
+      websockets.push(websocket)
+      return websocket
+    },
+  })
+  await manager.setDeviceInfo({ name: 'manager', deviceType: 'mobile' })
+  const { server, serverBaseUrl } = await createLocalTestServer(t)
+  const projectId = await manager.createProject({ name: 'foo' })
+  const project = await manager.getProject(projectId)
+  await project.$member.addServerPeer(serverBaseUrl, {
+    dangerouslyAllowInsecureConnections: true,
+  })
+  const serverPeer = await findServerPeer(project)
+  assert(serverPeer, 'test setup: server peer exists')
+  // Only the websockets that sync makes from here on
+  websockets.length = 0
+  return {
+    manager,
+    project,
+    projectId,
+    server,
+    serverDeviceId: serverPeer.deviceId,
+    relay,
+    websockets,
+  }
+}
+
+/**
+ * Start data sync, and pause the relay once the server is downloading data
+ * from us and has nothing left to presync.
+ *
+ * @param {Awaited<ReturnType<typeof createRelayedManagerWithServer>>} context
+ * @param {Parameters<MapeoProject['$sync']['start']>[0]} [startOptions]
+ */
+async function startSyncAndHoldMidUpload(
+  { project, serverDeviceId, relay },
+  startOptions
+) {
+  project.$sync.start(startOptions)
+  await waitForServerSyncState(
+    project,
+    serverDeviceId,
+    ({ initial, data }) =>
+      data.isSyncEnabled && data.want > 0 && initial.want + initial.wanted === 0
+  )
+  relay.pause()
+}
+
+/**
+ * @param {MapeoProject} project
+ * @param {string} serverDeviceId
+ */
+function isServerConnected(project, serverDeviceId) {
+  return serverDeviceId in project.$sync.getState().remoteDeviceSyncState
+}
+
+/**
+ * @param {MapeoProject} project
+ * @param {string} serverDeviceId
+ * @param {(state: RemoteDeviceSyncState) => boolean} check
+ */
+async function waitForServerSyncState(project, serverDeviceId, check) {
+  const isPassing = () => {
+    const state = project.$sync.getState().remoteDeviceSyncState[serverDeviceId]
+    return Boolean(state && check(state))
+  }
+  if (isPassing()) return
+  // 'sync-state' is throttled, and a small transfer can finish within one window
+  await pEvent(project.$sync[kSyncState], 'update', {
+    filter: isPassing,
+    timeout: 10_000,
+  })
+}
+
+/**
+ * Wait until the first websocket has been made and has closed, and the server
+ * is no longer a peer
+ *
+ * @param {Pick<Awaited<ReturnType<typeof createRelayedManagerWithServer>>, 'project' | 'serverDeviceId' | 'websockets'>} context
+ * @param {{ timeout?: number }} [opts]
+ */
+async function waitForServerGone(
+  { project, serverDeviceId, websockets },
+  { timeout = 20_000 } = {}
+) {
+  await waitFor(
+    () =>
+      websockets[0]?.readyState === WebSocket.CLOSED &&
+      !isServerConnected(project, serverDeviceId),
+    { timeout, message: 'the server to disconnect' }
+  )
+}
+
+/**
+ * The server's sync state as last seen, kept after it disconnects, and
+ * whether data sync with it has been open at any point
+ *
+ * @param {MapeoProject} project
+ * @param {string} serverDeviceId
+ */
+function trackServerSyncState(project, serverDeviceId) {
+  /** @type {{ last: RemoteDeviceSyncState | undefined, hasOpenedData: boolean }} */
+  const seen = { last: undefined, hasOpenedData: false }
+  project.$sync.on('sync-state', ({ remoteDeviceSyncState }) => {
+    const state = remoteDeviceSyncState[serverDeviceId]
+    if (!state) return
+    seen.last = state
+    seen.hasOpenedData ||= state.data.isSyncEnabled
+  })
+  return seen
+}
+
+/**
+ * The number of presets that the server has indexed, once it has `expected`
+ * of them or has had 5 seconds to.
+ *
+ * @param {FastifyInstance} server
+ * @param {string} projectId
+ * @param {number} expected
+ */
+async function countServerPresets(server, projectId, expected) {
+  // @ts-expect-error - does not exist on type
+  const serverManager = /** @type {MapeoManager} */ (server.comapeo)
+  const serverProject = await serverManager.getProject(projectId)
+  let count = 0
+  for (let attempt = 0; attempt < 50; attempt++) {
+    count = (await serverProject.preset.getMany()).length
+    if (count >= expected) break
+    await delay(100)
+  }
+  return count
 }
