@@ -31,6 +31,8 @@ import { execa } from 'execa'
 import { ExhaustivenessError } from '../src/errors.js'
 import createTestnet from 'hyperdht/testnet.js'
 
+export { isListening } from '../test/helpers/is-listening.js'
+
 /** @import { InvitePeerInfo, MemberApi } from '../src/member-api.js' */
 /** @import { PublicPeerInfo } from '../src/mapeo-manager.js' */
 /** @import { TestNet } from 'hyperdht/testnet.js' */
@@ -51,6 +53,9 @@ const clientMigrationsFolder = new URL('../drizzle/client', import.meta.url)
  */
 
 /**
+ * Uses the deprecated names for allowConnections() and closeConnections(),
+ * because managers from older versions only have those.
+ *
  * @param {ReadonlyArray<ConnectableManager>} managers
  * @returns {() => Promise<void>}
  */
@@ -270,6 +275,8 @@ export async function createProjectPair(t) {
   const projectId = await invitor.createProject({ name: 'Mapeo' })
   await invite({ invitor, invitees: [invitee], projectId })
   await disconnect()
+  // Disconnecting closed connections, which is not the state an app is in
+  await Promise.all(managers.map((m) => m.allowConnections()))
   const [invitorProject, inviteeProject] = await Promise.all(
     managers.map((m) => m.getProject(projectId))
   )
@@ -315,6 +322,7 @@ export function createManager(seed, t, overrides = {}) {
     // Needed to overcome race condition in fastify
     // If tests run too quick it won't actually close
     await fastify.server.close()
+    await manager.closeConnections({ graceMs: 0 })
     await manager.close()
     await closeDirs()
   })

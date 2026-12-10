@@ -105,7 +105,7 @@ docs/                 concepts/, guides/, development/
 
 Cross-module "private" methods are exported `Symbol` constants, conventionally
 `k`-prefixed (e.g. `kProjectReplicate`, `kBlobStore`, `kClearData`,
-`kCreateWithDocId`, `kRequestFullStop`). Call them as `obj[kSomething]()` and define them
+`kCreateWithDocId`, `kSetConnectionsAllowed`). Call them as `obj[kSomething]()` and define them
 on the class as `[kSomething]` method names. This is the established pattern for reaching
 into another module's internals without polluting the public API. True private state uses
 `#` class fields.
@@ -286,9 +286,17 @@ yes, update it.
   `$sync.connectServers()` is a one-off that closes by itself after presync, and
   `disconnectServers()` does nothing. A test that needs a lasting server connection
   calls `start()`.
-  Nothing connects again by itself: a connection that drops while data sync is on, or
-  that `start()` skipped because the app was backgrounded, comes back on the next
-  `start()` or `connectServers()`.
+  Nothing connects again by itself: a connection that drops while data sync is on comes
+  back on the next `start()` or `connectServers()`.
+- **`manager.closeConnections()` closes everything, not just the local listener.** After
+  it, until `allowConnections()`, no server is connected to, `connectLocalPeer()` does
+  nothing, and each open connection is closed once every open project has finished with
+  that device. `connectPeers()` in `test-e2e/utils.js` disconnects with it, so a test that
+  syncs with a server after disconnecting peers must call `allowConnections()` first
+  (`createProjectPair()` does). The
+  manager only closes connections that came through local discovery: to test
+  `closeConnections()` mid-transfer connect two managers through `createTcpRelay()`
+  (`test-e2e/controllable-wire.js`), not `connectProjectsControllably()`.
 - **Multi-line union JSDoc typedefs don't parse.** `@typedef {\n A\n | B\n} Name` spanning multiple comment lines fails under the project's TypeScript (5.6) with cryptic `TS1005: '}' expected`. Write the whole union type expression on a **single line** (long lines are fine — Prettier doesn't wrap comments). For readable unions, define single-line variant typedefs (`/** @typedef {Base & { status: 'x' }} VariantX */`) and union their names on one line (see `JoinRequest` in `src/invite/invite-link-joiner.js`).
 - **`node:assert` is banned** by lint — always `node:assert/strict`.
 - **Tests must not touch the network.** Use `:memory:` SQLite, cores in a temporary

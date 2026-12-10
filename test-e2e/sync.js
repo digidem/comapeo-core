@@ -12,13 +12,17 @@ import {
   createManagers,
   createProjectPair,
   invite,
+  isListening,
   seedDatabases,
   seedProjectBlobs,
   seedProjectDatabase,
   waitForPeers,
   waitForSync,
 } from './utils.js'
-import { connectProjectsControllably } from './controllable-wire.js'
+import {
+  connectProjectsControllably,
+  createTcpRelay,
+} from './controllable-wire.js'
 import { kCoreManager } from '../src/mapeo-project.js'
 import { getKeys } from '../test/helpers/core-manager.js'
 import { NAMESPACES, PRESYNC_NAMESPACES } from '../src/constants.js'
@@ -33,6 +37,7 @@ import { pipeline } from 'node:stream/promises'
 /** @import { State } from '../src/sync/sync-api.js' */
 /** @import { BlobId, BlobVariant } from '../src/types.js' */
 /** @import { MapeoProject } from '../src/mapeo-project.js' */
+/** @import { MapeoManager } from '../src/mapeo-manager.js' */
 
 const SCHEMAS_INITIAL_SYNC = ['preset', 'field']
 
@@ -820,67 +825,253 @@ test('stopping sync finishes when the peer it is waiting for disconnects', async
   await waitForSyncStopped(invitorProject)
 })
 
-test('backgrounding after stopping sync still finishes with the peer', async (t) => {
+for (const afterStop of [false, true]) {
+  const what = afterStop
+    ? 'closeConnections() after stop()'
+    : 'closeConnections()'
+  test(`${what} finishes with a peer that is mid data transfer, then closes the connection`, async (t) => {
+    const pair = await createProjectPair(t)
+    const { invitor, invitee, invitorProject, inviteeProject } = pair
+    const blobs = await seedProjectBlobs(invitorProject, t, {
+      photoCount: 20,
+      audioCount: 0,
+    })
+    const { relay, port } = await connectThroughRelay(t, pair)
+    await startSyncAndHoldMidTransfer(t, pair, { want: true, link: relay })
+
+    if (afterStop) invitorProject.$sync.stop()
+    const closed = invitor.closeConnections()
+    await delay(200)
+    assert(!(await isListening(port)), 'stopped listening at once')
+    assert(
+      await isConnected(invitor, invitee),
+      'still connected while the invitee is downloading'
+    )
+    relay.resume()
+
+    await settlesBeforeStall(closed)
+    assert(!(await isConnected(invitor, invitee)), 'connection is closed')
+    await assertHasBlobs(
+      inviteeProject,
+      blobs,
+      'invitee received everything before the connection closed'
+    )
+    assert.equal(
+      invitorProject.$sync.getState().data.status,
+      afterStop ? 'stopped' : 'syncing',
+      'closing connections does not change whether data sync is on'
+    )
+  })
+}
+
+test('closeConnections() with graceMs closes a connection that has not finished when the time is up', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
   const pair = await createProjectPair(t)
-  const { invitor, invitorProject, inviteeProject } = pair
+  const { invitor, invitee, invitorProject } = pair
+  await seedProjectBlobs(invitorProject, t, { photoCount: 20, audioCount: 0 })
+  const { relay } = await connectThroughRelay(t, pair)
+  await startSyncAndHoldMidTransfer(t, pair, { want: true, link: relay })
+
+  const closed = invitor.closeConnections({ graceMs: 5000 })
+  await clock.tickAsync(4000)
+  assert(
+    await isConnected(invitor, invitee),
+    'still connected before the time is up'
+  )
+
+  await clock.tickAsync(2000)
+  await settlesBeforeStall(closed)
+  assert(!(await isConnected(invitor, invitee)), 'connection is closed')
+})
+
+test('the last closeConnections() call sets graceMs, for every pending call', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const pair = await createProjectPair(t)
+  const { invitor, invitee, invitorProject } = pair
+  await seedProjectBlobs(invitorProject, t, { photoCount: 20, audioCount: 0 })
+  const { relay } = await connectThroughRelay(t, pair)
+  await startSyncAndHoldMidTransfer(t, pair, { want: true, link: relay })
+
+  const closed = [
+    invitor.closeConnections({ graceMs: 2000 }),
+    invitor.closeConnections(),
+  ]
+  await clock.tickAsync(4000)
+  assert(
+    await isConnected(invitor, invitee),
+    'still connected after the first time, which the second call cleared'
+  )
+
+  closed.push(invitor.closeConnections({ graceMs: 2000 }))
+  await clock.tickAsync(3000)
+  await settlesBeforeStall(Promise.all(closed))
+  assert(!(await isConnected(invitor, invitee)), 'connection is closed')
+})
+
+test('closeConnections() closes a connection that makes no progress for 30 s', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const pair = await createProjectPair(t)
+  const { invitor, invitee, invitorProject } = pair
+  await seedProjectBlobs(invitorProject, t, { photoCount: 20, audioCount: 0 })
+  const { relay } = await connectThroughRelay(t, pair)
+  await startSyncAndHoldMidTransfer(t, pair, { want: true, link: relay })
+
+  const closed = invitor.closeConnections()
+  await clock.tickAsync(20_000)
+  assert(
+    await isConnected(invitor, invitee),
+    'still connected 20 s after closing with no progress'
+  )
+
+  await clock.tickAsync(20_000)
+  await settlesBeforeStall(closed)
+  assert(!(await isConnected(invitor, invitee)), 'connection is closed')
+})
+
+test('allowConnections() cancels a closeConnections() that is still finishing', async (t) => {
+  const pair = await createProjectPair(t)
+  const { invitor, invitee, invitorProject, inviteeProject } = pair
   const blobs = await seedProjectBlobs(invitorProject, t, {
     photoCount: 20,
     audioCount: 0,
   })
-  const link = await startSyncAndHoldMidTransfer(t, pair, { want: true })
+  const { relay, port } = await connectThroughRelay(t, pair)
+  await startSyncAndHoldMidTransfer(t, pair, { want: true, link: relay })
 
-  invitorProject.$sync.stop()
-  invitor.onBackgrounded()
-  assert.equal(
-    invitorProject.$sync.getState().data.status,
-    'stopping',
-    'invitor is still finishing with the invitee after being backgrounded'
+  const closed = invitor.closeConnections()
+  await invitor.allowConnections()
+  await settlesBeforeStall(closed)
+  relay.resume()
+
+  await waitForSync([invitorProject, inviteeProject], 'full')
+  await assertHasBlobs(inviteeProject, blobs, 'the transfer completed')
+  assert(await isConnected(invitor, invitee), 'the connection was kept')
+  assert(await isListening(port), 'listening again')
+})
+
+test('closeConnections() keeps a connection open until every project has finished with it', async (t) => {
+  const managers = await createManagers(2, t)
+  const [invitor, invitee] = managers
+  const disconnect = connectPeers(managers)
+  const [idle, busy] = await Promise.all(
+    ['idle', 'busy'].map(async (name) => {
+      const projectId = await invitor.createProject({ name })
+      await invite({ invitor, invitees: [invitee], projectId })
+      const [invitorProject, inviteeProject] = await Promise.all(
+        managers.map((m) => m.getProject(projectId))
+      )
+      return { invitor, invitee, invitorProject, inviteeProject }
+    })
   )
-  link.resume()
+  await disconnect()
+  const blobs = await seedProjectBlobs(busy.invitorProject, t, {
+    photoCount: 20,
+    audioCount: 0,
+  })
 
-  await waitForSyncStopped(invitorProject)
+  const { relay } = await connectThroughRelay(t, busy)
+  await waitForSync([idle.invitorProject, idle.inviteeProject], 'initial')
+  await startSyncAndHoldMidTransfer(t, busy, { want: true, link: relay })
+
+  const closed = invitor.closeConnections()
+  await delay(500)
+  assert(
+    await isConnected(invitor, invitee),
+    'still connected, though one of the projects has nothing left to sync'
+  )
+  relay.resume()
+
+  await settlesBeforeStall(closed)
+  assert(!(await isConnected(invitor, invitee)), 'connection is closed')
   await assertHasBlobs(
-    inviteeProject,
+    busy.inviteeProject,
     blobs,
-    'invitee received everything before the invitor stopped'
-  )
-  assert.equal(
-    invitorProject.$sync.getState().initial.isSyncEnabled,
-    false,
-    'invitor has fully stopped once the invitee has everything'
+    'invitee received everything before the connection closed'
   )
 })
 
-test('starting sync while backgrounded and stopping resumes syncing', async (t) => {
+test('closeConnections() finishes pre-sync with a device that has only just connected', async (t) => {
   const pair = await createProjectPair(t)
-  const { invitor, invitorProject, inviteeProject } = pair
-  const blobs = await seedProjectBlobs(invitorProject, t, {
-    photoCount: 20,
-    audioCount: 0,
+  const { invitor, invitee, invitorProject, inviteeProject } = pair
+  await seedProjectBlobs(invitorProject, t, { photoCount: 20, audioCount: 0 })
+  const blobIndexHave = (/** @type {MapeoProject} */ project) =>
+    project.$sync[kSyncState].getState().blobIndex.localState.have
+
+  const connected = connectThroughRelay(t, pair)
+  const stateAtClose = await pEvent(invitorProject.$sync, 'sync-state', {
+    filter: (state) => invitee.deviceId in state.remoteDeviceSyncState,
   })
-  const link = await startSyncAndHoldMidTransfer(t, pair, { want: true })
+  const closed = invitor.closeConnections()
+  await connected
 
-  invitorProject.$sync.stop()
-  invitor.onBackgrounded()
-  invitorProject.$sync.start()
+  assert(
+    !stateAtClose.remoteDeviceSyncState[invitee.deviceId].initial.isSyncEnabled,
+    'test setup: pre-sync was not open yet'
+  )
+  await settlesBeforeStall(closed)
+  assert(!(await isConnected(invitor, invitee)), 'connection is closed')
   assert.equal(
-    invitorProject.$sync.getState().data.status,
+    blobIndexHave(inviteeProject),
+    blobIndexHave(invitorProject),
+    'invitee received the pre-sync data before the connection closed'
+  )
+})
+
+test('closeConnections() closes a connection at once when nothing is left to sync', async (t) => {
+  const pair = await createProjectPair(t)
+  const { invitor, invitee, invitorProject, inviteeProject } = pair
+  await connectThroughRelay(t, pair)
+  await waitForSync([invitorProject, inviteeProject], 'initial')
+
+  await settlesBeforeStall(invitor.closeConnections())
+  assert(!(await isConnected(invitor, invitee)), 'connection is closed')
+})
+
+test('closing a project settles a closeConnections() that is waiting for it', async (t) => {
+  const pair = await createProjectPair(t)
+  const { invitor, invitee, invitorProject } = pair
+  await seedProjectBlobs(invitorProject, t, { photoCount: 20, audioCount: 0 })
+  const { relay } = await connectThroughRelay(t, pair)
+  await startSyncAndHoldMidTransfer(t, pair, { want: true, link: relay })
+
+  const closed = invitor.closeConnections()
+  await invitorProject.close()
+  await settlesBeforeStall(closed)
+  assert(!(await isConnected(invitor, invitee)), 'connection is closed')
+})
+
+test('data sync is still on after closing and allowing connections, unless it has been idle for too long', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+  const manager = createManager('test', t)
+  const project = await manager.getProject(
+    await manager.createProject({ name: 'Mapeo' })
+  )
+
+  project.$sync.start({ stopAfterIdleMs: 60_000 })
+  await manager.closeConnections()
+  await clock.tickAsync(30_000)
+  await manager.allowConnections()
+  assert.equal(
+    project.$sync.getState().data.status,
     'syncing',
-    'starting again cancels the stop'
+    'still on when connections are allowed again within the idle time'
   )
-  link.resume()
 
-  await inviteeProject.$sync.waitForSync('full', { timeoutMs: 10_000 })
-  await assertHasBlobs(
-    inviteeProject,
-    blobs,
-    'invitee received everything from the backgrounded invitor'
-  )
-  await waitForSyncStopped(invitorProject)
+  await manager.closeConnections()
+  // As if the device was suspended: the clock moves on and no timer fires
+  clock.setSystemTime(Date.now() + 60_000)
+  await manager.allowConnections()
   assert.equal(
-    invitorProject.$sync.getState().initial.isSyncEnabled,
-    false,
-    'invitor has fully stopped once the invitee has everything'
+    project.$sync.getState().data.status,
+    'stopped',
+    'stopped when the idle time passed while connections were closed'
   )
 })
 
@@ -962,6 +1153,18 @@ test('starting sync again after dropping a stalled peer resumes downloading', as
     invitorBlobs,
     'invitee downloaded the rest of the invitor blobs after starting again'
   )
+})
+
+test('the idle timer does not fire after the project is closed', async (t) => {
+  const [manager] = await createManagers(1, t)
+  const project = await manager.getProject(await manager.createProject())
+  project.$sync.start({ stopAfterIdleMs: 200 })
+
+  let statesAfterClose = 0
+  await project.close()
+  project.$sync.on('sync-state', () => statesAfterClose++)
+  await delay(500)
+  assert.equal(statesAfterClose, 0)
 })
 
 test('data sync stops once it has been idle, and new data restarts the countdown', async (t) => {
@@ -1255,100 +1458,6 @@ test('validates stopAfterIdleMs', async (t) => {
   assert(!project.$sync.getState().data.isSyncEnabled, 'sync is not enabled')
 })
 
-test('gracefully shutting down sync for all projects when backgrounded', async function (t) {
-  const managers = await createManagers(2, t)
-  const [invitor, ...invitees] = managers
-
-  const disconnect = connectPeers(managers)
-  t.after(disconnect)
-
-  const projectGroupsAfterFirstStep = await Promise.all(
-    [1, 2, 3].map(async (projectNumber) => {
-      const projectId = await invitor.createProject({
-        name: `Project ${projectNumber}`,
-      })
-
-      await invite({ invitor, invitees, projectId })
-
-      const projects = await Promise.all(
-        managers.map((m) => m.getProject(projectId))
-      )
-      const [invitorProject, inviteeProject] = projects
-
-      const observation1 = await invitorProject.observation.create(
-        valueOf(generate('observation')[0])
-      )
-
-      await assert.rejects(
-        () => inviteeProject.observation.getByDocId(observation1.docId),
-        'before peers have started sync, doc does not sync'
-      )
-
-      inviteeProject.$sync.start()
-      invitorProject.$sync.start()
-
-      await waitForSync(projects, 'full')
-
-      return { invitorProject, inviteeProject, observation1 }
-    })
-  )
-
-  invitor.onBackgrounded()
-
-  const projectGroupsAfterSecondStep = await Promise.all(
-    projectGroupsAfterFirstStep.map(
-      async ({ invitorProject, inviteeProject, observation1 }) => {
-        assert(
-          await inviteeProject.observation.getByDocId(observation1.docId),
-          'invitee receives doc'
-        )
-
-        const observation2 = await invitorProject.observation.create(
-          valueOf(generate('observation')[0])
-        )
-        const observation3 = await inviteeProject.observation.create(
-          valueOf(generate('observation')[0])
-        )
-        await delay(1000)
-        await assert.rejects(
-          () => inviteeProject.observation.getByDocId(observation2.docId),
-          "invitee doesn't receive second doc yet"
-        )
-        await assert.rejects(
-          () => invitorProject.observation.getByDocId(observation3.docId),
-          "invitor doesn't receive third doc yet"
-        )
-
-        return { invitorProject, inviteeProject, observation2, observation3 }
-      }
-    )
-  )
-
-  invitor.onForegrounded()
-
-  await Promise.all(
-    projectGroupsAfterSecondStep.map(
-      async ({
-        invitorProject,
-        inviteeProject,
-        observation2,
-        observation3,
-      }) => {
-        await waitForSync([invitorProject, inviteeProject], 'full')
-
-        assert(
-          await inviteeProject.observation.getByDocId(observation2.docId),
-          'invitee receives second doc'
-        )
-        assert(
-          await invitorProject.observation.getByDocId(observation3.docId),
-          'invitor receives third doc'
-        )
-      }
-    )
-  )
-})
-
 test('shares cores', async function (t) {
   const COUNT = 5
   const managers = await createManagers(COUNT, t)
@@ -1525,7 +1634,6 @@ test('Sync state emitted when starting and stopping sync', async function (t) {
     'Expected at least one event after starting'
   )
   for (const state of statesAfterStart) {
-    assert(state.initial.isSyncEnabled, 'initial namespaces are enabled')
     assert(state.data.isSyncEnabled, 'data namespaces are enabled')
   }
 
@@ -1536,7 +1644,6 @@ test('Sync state emitted when starting and stopping sync', async function (t) {
   project.$sync.stop()
 
   for (const state of statesAfterStart) {
-    assert(state.initial.isSyncEnabled, 'initial namespaces are enabled')
     assert(state.data.isSyncEnabled, 'data namespaces are enabled')
   }
 
@@ -1545,7 +1652,6 @@ test('Sync state emitted when starting and stopping sync', async function (t) {
     'Expected at least one event after stopping'
   )
   for (const state of statesAfterStop) {
-    assert(state.initial.isSyncEnabled, 'initial namespaces are still enabled')
     assert(!state.data.isSyncEnabled, 'data namespaces are disabled')
   }
 })
@@ -1737,11 +1843,6 @@ test('data sync state is properly updated as data sync is enabled and disabled',
   const projectId = await invitor.createProject({ name: 'Mapeo' })
   const invitorProject = await invitor.getProject(projectId)
   invitorProject.observation.create(valueOf(generate('observation')[0]))
-  assert.ok(
-    invitorProject.$sync.getState().initial.isSyncEnabled,
-    'initial sync is enabled for local device'
-  )
-
   await invite({ invitor, invitees, projectId })
   const inviteesProjects = await Promise.all(
     invitees.map((m) => m.getProject(projectId))
@@ -2123,15 +2224,20 @@ async function syncProjects(projects) {
  * @param {boolean} [opts.want] hold while the invitee still wants data from the invitor
  * @param {boolean} [opts.wanted] hold while the invitor still wants data from the invitee
  * @param {number} [opts.latencyMs]
+ * @param {Pick<ReturnType<typeof connectProjectsControllably>, 'pause' | 'resume' | 'destroy'>} [opts.link] a link that already connects the pair, in place of a new one
  */
 async function startSyncAndHoldMidTransfer(
   t,
   { invitee, invitorProject, inviteeProject },
-  { want, wanted, latencyMs }
-) {
-  const link = connectProjectsControllably(invitorProject, inviteeProject, {
+  {
+    want,
+    wanted,
     latencyMs,
-  })
+    link = connectProjectsControllably(invitorProject, inviteeProject, {
+      latencyMs,
+    }),
+  }
+) {
   t.after(() => link.destroy())
   await waitForSync([invitorProject, inviteeProject], 'initial')
   const isMidTransfer = waitForPeerData(
@@ -2147,6 +2253,48 @@ async function startSyncAndHoldMidTransfer(
   await isMidTransfer
   link.pause()
   return link
+}
+
+/**
+ * Connect a pair's managers, as local peers, through a relay that can be
+ * paused. Returns the relay and the port that the invitor is listening on.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {Pick<Awaited<ReturnType<typeof createProjectPair>>, 'invitor' | 'invitee'>} pair
+ */
+async function connectThroughRelay(t, { invitor, invitee }) {
+  const { name, port: inviteePort } = await invitee.allowConnections()
+  const { port } = await invitor.allowConnections()
+  const relay = await createTcpRelay(inviteePort)
+  t.after(() => relay.destroy())
+  invitor.connectLocalPeer({ address: '127.0.0.1', port: relay.port, name })
+  await waitForPeers([invitor, invitee])
+  return { relay, port }
+}
+
+/**
+ * A closeConnections() with nothing left to wait for must settle well inside
+ * the 30 s after which a connection is closed for making no progress.
+ *
+ * @param {Promise<unknown>} closed
+ */
+async function settlesBeforeStall(closed) {
+  await pTimeout(closed, {
+    milliseconds: 20_000,
+    message: 'closeConnections() did not settle within 20 s',
+  })
+}
+
+/**
+ * @param {MapeoManager} manager
+ * @param {MapeoManager} peer
+ */
+async function isConnected(manager, peer) {
+  const peers = await manager.listLocalPeers()
+  return peers.some(
+    ({ deviceId, status }) =>
+      deviceId === peer.deviceId && status === 'connected'
+  )
 }
 
 /**

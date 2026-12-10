@@ -8,6 +8,7 @@ import Hypercore from 'hypercore'
 import { TypedEmitter } from 'tiny-typed-emitter'
 import { createRequire } from 'module'
 import ensureError from 'ensure-error'
+import pDefer from 'p-defer'
 
 import { IndexWriter } from './index-writer/index.js'
 import {
@@ -52,7 +53,12 @@ import { peerIdFromNoise } from './lib/noise-secret-stream-helpers.js'
 import { InviteApi } from './invite/invite-api.js'
 import { LocalDiscovery } from './discovery/local-discovery.js'
 import { Logger } from './logger.js'
-import { kRequestFullStop, kRescindFullStopRequest } from './sync/sync-api.js'
+import {
+  kTerminateServerConnections,
+  kHasServerConnections,
+  kCanClose,
+  kSetConnectionsAllowed,
+} from './sync/sync-api.js'
 import {
   EncryptionKeysNotFoundError,
   ensureKnownError,
@@ -62,6 +68,7 @@ import {
   ProjectExistsError,
   InvalidMapShareReceiverError,
   InitialSyncFailedError,
+  InviteConnectionError,
   UnknownInviteIDRedeemAttemptError,
   RPCDisconnectBeforeAckError,
   SyncTimeoutError,
@@ -206,6 +213,14 @@ export class MapeoManager extends TypedEmitter {
   #pendingInviteTimers = new Map()
   /** @type {boolean} */
   #testOnlyForceSyncFail = false
+  /** False from {@link closeConnections} until {@link allowConnections} */
+  #connectionsAllowed = true
+  /** What InviteLinksApi last asked for */
+  #listenForInviteLinks = false
+  /** @type {undefined | import('p-defer').DeferredPromise<void>} */
+  #pendingClose
+  /** @type {undefined | ReturnType<typeof setTimeout>} */
+  #graceTimer
 
   /**
    * @param {Object} opts
@@ -394,19 +409,24 @@ export class MapeoManager extends TypedEmitter {
       this.#l.log('Error: remote peer connection failed', ensureError(e))
     })
 
-    this.#inviteLinkStore = new InviteLinksApi(this.#db, (shouldListen) => {
-      if (shouldListen) return this.#remoteDiscovery.start()
-      else return this.#remoteDiscovery.stop()
-    })
+    this.#inviteLinkStore = new InviteLinksApi(
+      this.#db,
+      async (shouldListen) => {
+        this.#listenForInviteLinks = shouldListen
+        if (shouldListen) await this.#listenForInviteLinksIfAllowed()
+        else await this.#remoteDiscovery.stop()
+      }
+    )
     // Resume listening for pending invite links from a previous session
     this.#inviteLinkStore.ready().catch((e) => {
       this.#l.log('Error: could not open invite link store', ensureError(e))
     })
 
     this.#inviteLinks = new InviteLinkJoiner({
-      connectPeer: this.#remoteDiscovery.connectPeer.bind(
-        this.#remoteDiscovery
-      ),
+      connectPeer: async (publicKey, opts) => {
+        if (!this.#connectionsAllowed) throw new InviteConnectionError()
+        return this.#remoteDiscovery.connectPeer(publicKey, opts)
+      },
       inviteLinkRPC: this.#inviteLinkRPC,
       inviteApi: this.#invite,
       getDeviceInfo: async () => this.getDeviceInfo(),
@@ -478,6 +498,7 @@ export class MapeoManager extends TypedEmitter {
    */
   #replicate(noiseStream) {
     const replicationStream = this.#localPeers.connect(noiseStream)
+    noiseStream.once('close', this.#closeFinishedConnections)
 
     noiseStream.resume()
 
@@ -672,6 +693,7 @@ export class MapeoManager extends TypedEmitter {
 
     // TODO: Close the project instance instead of keeping it around
     this.#activeProjects.set(projectPublicId, project)
+    project.$sync[kSetConnectionsAllowed](this.#connectionsAllowed)
 
     // Make sure to clean up when closed, but only if this instance is still
     // the cached one (a stale instance closing must not evict the live one).
@@ -679,6 +701,8 @@ export class MapeoManager extends TypedEmitter {
       if (this.#activeProjects.get(projectPublicId) === project) {
         this.#activeProjects.delete(projectPublicId)
       }
+      // A closed project emits no more sync state
+      this.#closeFinishedConnections()
     })
 
     // 7. Load config, if relevant
@@ -760,6 +784,7 @@ export class MapeoManager extends TypedEmitter {
 
     // 3. Keep track of project instance as we know it's a properly existing project
     this.#activeProjects.set(projectPublicId, project)
+    project.$sync[kSetConnectionsAllowed](this.#connectionsAllowed)
 
     // Make sure to clean up when closed, but only if this instance is still
     // the cached one (a stale instance closing must not evict the live one).
@@ -767,6 +792,8 @@ export class MapeoManager extends TypedEmitter {
       if (this.#activeProjects.get(projectPublicId) === project) {
         this.#activeProjects.delete(projectPublicId)
       }
+      // A closed project emits no more sync state
+      this.#closeFinishedConnections()
     })
 
     return project
@@ -801,6 +828,7 @@ export class MapeoManager extends TypedEmitter {
           .get()?.projectInfo
       },
     })
+    project.$sync.on('sync-state', this.#closeFinishedConnections)
 
     return project
   }
@@ -1178,18 +1206,129 @@ export class MapeoManager extends TypedEmitter {
     this.#testOnlyForceSyncFail = shouldFail
   }
 
-  /** @returns {Promise<{ name: string, port: number }>} */
+  /**
+   * Listen for connections from devices on the local network, and permit
+   * connections to local devices ({@link connectLocalPeer}), to servers and,
+   * for invite links, over the internet. Cancels a {@link closeConnections}
+   * that is still finishing, and connects to the servers of every open project
+   * that has data sync on. Can be called repeatedly.
+   *
+   * @returns {Promise<{ name: string, port: number }>} What to advertise to
+   * local devices. The port is the one used before if it is still free.
+   */
+  async allowConnections() {
+    this.#connectionsAllowed = true
+    this.#settleClose()
+    for (const project of this.#activeProjects.values()) {
+      project.$sync[kSetConnectionsAllowed](true)
+    }
+    const listening = await this.#localDiscovery.startListening()
+    try {
+      await this.#listenForInviteLinksIfAllowed()
+    } catch (e) {
+      this.#l.log('Error: could not listen for invite links', ensureError(e))
+    }
+    return listening
+  }
+
+  async #listenForInviteLinksIfAllowed() {
+    if (this.#listenForInviteLinks && this.#connectionsAllowed) {
+      await this.#remoteDiscovery.start()
+    }
+  }
+
+  /**
+   * Stop listening at once, accept and make no new connections, and close
+   * each open connection once nothing is left to sync over it, or nothing has
+   * moved for 30 seconds. A connection to a local device is closed when that
+   * holds in every open project. Whether data sync is on does not change, so
+   * it carries on after {@link allowConnections}. Connections over the
+   * internet are closed at once, and so is a connection to a device that has
+   * only just connected, if no project has started to sync with it or data
+   * sync has yet to start with it.
+   *
+   * @param {object} [opts]
+   * @param {number} [opts.graceMs] Close whatever is still open after this
+   * many milliseconds. By default there is no limit. The last call sets it.
+   * @returns {Promise<void>} Resolves once every connection is closed, or
+   * when {@link allowConnections} is called.
+   */
+  async closeConnections({ graceMs } = {}) {
+    this.#connectionsAllowed = false
+    const listenerClosed = this.#localDiscovery.stopListening()
+    const internetClosed = this.#remoteDiscovery.stop().catch((e) => {
+      this.#l.log('Error: could not close internet connections', ensureError(e))
+    })
+    for (const project of this.#activeProjects.values()) {
+      project.$sync[kSetConnectionsAllowed](false)
+    }
+    const { promise } = (this.#pendingClose ??= pDefer())
+    clearTimeout(this.#graceTimer)
+    if (graceMs !== undefined) {
+      this.#graceTimer = setTimeout(() => {
+        for (const connection of this.#localDiscovery.connections) {
+          connection.destroy()
+        }
+        for (const project of this.#activeProjects.values()) {
+          project.$sync[kTerminateServerConnections]()
+        }
+      }, graceMs)
+    }
+    this.#closeFinishedConnections()
+    await Promise.all([promise, listenerClosed, internetClosed])
+  }
+
+  /**
+   * While {@link closeConnections} is pending, close each connection that
+   * every open project is finished with, and resolve once none is left.
+   */
+  #closeFinishedConnections = () => {
+    if (!this.#pendingClose) return
+    const projects = [...this.#activeProjects.values()]
+    let isClosed = !projects.some((p) => p.$sync[kHasServerConnections]())
+    for (const connection of this.#localDiscovery.connections) {
+      isClosed = false
+      if (projects.every((p) => p.$sync[kCanClose](connection.userData))) {
+        connection.destroy()
+      }
+    }
+    if (isClosed) this.#settleClose()
+  }
+
+  #settleClose() {
+    clearTimeout(this.#graceTimer)
+    this.#pendingClose?.resolve()
+    this.#pendingClose = undefined
+  }
+
+  /**
+   * @deprecated Use {@link allowConnections}.
+   * @returns {Promise<{ name: string, port: number }>}
+   */
   startLocalPeerDiscoveryServer() {
-    return this.#localDiscovery.start()
+    return this.allowConnections()
   }
 
-  /** @type {LocalDiscovery['stop']} */
-  stopLocalPeerDiscoveryServer(opts) {
-    return this.#localDiscovery.stop(opts)
+  /**
+   * @deprecated Use {@link closeConnections}, with `graceMs` in place of
+   * `force` and `timeout`.
+   * @param {object} [opts]
+   * @param {boolean} [opts.force=false]
+   * @param {number} [opts.timeout=0]
+   * @returns {Promise<void>}
+   */
+  stopLocalPeerDiscoveryServer({ force = false, timeout = 0 } = {}) {
+    return this.closeConnections({ graceMs: force ? timeout : undefined })
   }
 
-  /** @type {LocalDiscovery['connectPeer']} */
+  /**
+   * Connect to a device on the local network. Does nothing after
+   * {@link closeConnections}, until {@link allowConnections}.
+   *
+   * @type {LocalDiscovery['connectPeer']}
+   */
   connectLocalPeer(peer) {
+    if (!this.#connectionsAllowed) return
     this.#localDiscovery.connectPeer(peer)
   }
 
@@ -1201,29 +1340,23 @@ export class MapeoManager extends TypedEmitter {
   }
 
   /**
-   * Call this when the app goes into the background.
-   *
-   * Will gracefully shut down sync.
-   *
-   * @see {@link onForegrounded}
+   * @deprecated Use {@link closeConnections}.
    * @returns {void}
    */
   onBackgrounded() {
-    const projects = this.#activeProjects.values()
-    for (const project of projects) project.$sync[kRequestFullStop]()
+    this.closeConnections().catch((e) => {
+      this.#l.log('Error: could not close connections', ensureError(e))
+    })
   }
 
   /**
-   * Call this when the app goes into the foreground.
-   *
-   * Will undo the effects of `onBackgrounded`.
-   *
-   * @see {@link onBackgrounded}
+   * @deprecated Use {@link allowConnections}.
    * @returns {void}
    */
   onForegrounded() {
-    const projects = this.#activeProjects.values()
-    for (const project of projects) project.$sync[kRescindFullStopRequest]()
+    this.allowConnections().catch((e) => {
+      this.#l.log('Error: could not allow connections', ensureError(e))
+    })
   }
 
   /**
