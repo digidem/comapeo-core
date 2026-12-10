@@ -258,6 +258,25 @@ export async function createManagers(
 }
 
 /**
+ * Two managers in the same project, not connected to each other, so a test
+ * can seed data and then choose how to connect them.
+ *
+ * @param {import('node:test').TestContext} t
+ */
+export async function createProjectPair(t) {
+  const managers = await createManagers(2, t)
+  const [invitor, invitee] = managers
+  const disconnect = connectPeers(managers)
+  const projectId = await invitor.createProject({ name: 'Mapeo' })
+  await invite({ invitor, invitees: [invitee], projectId })
+  await disconnect()
+  const [invitorProject, inviteeProject] = await Promise.all(
+    managers.map((m) => m.getProject(projectId))
+  )
+  return { invitor, invitee, invitorProject, inviteeProject }
+}
+
+/**
  * @param {string} seed
  * @param {import('node:test').TestContext} t
  * @param {Partial<ConstructorParameters<typeof MapeoManager>[0]>} [overrides]

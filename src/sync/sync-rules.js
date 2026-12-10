@@ -7,7 +7,7 @@ import { getOwn } from '../lib/get-own.js'
 /** @import { State } from './sync-state.js' */
 
 /**
- * Decide which namespaces to sync.
+ * The sync level for the project as a whole.
  *
  * | Want to sync data? | Full stop requested? | Synced? | Enabled |
  * |--------------------|----------------------|---------|---------|
@@ -22,6 +22,9 @@ import { getOwn } from '../lib/get-own.js'
  *
  * Once a full stop has reached "none" it stays there until the full stop is
  * rescinded, so new peers or data don't restart sync.
+ *
+ * SyncApi can hold a single peer above this level while it finishes after
+ * stop().
  *
  * Temporary: goes when closeConnections() replaces the full stop (#1421).
  *
@@ -92,6 +95,33 @@ export function isSyncedWithPeer(state, { peerId }, namespaces) {
       default:
         throw new ExhaustivenessError({ value: remoteDeviceSyncState.status })
     }
+  }
+  return true
+}
+
+/**
+ * Is it safe to stop syncing these namespaces with this peer? True when
+ * nothing can still move between us: each namespace is either not replicating
+ * with the peer, or is replicating with nothing wanted either way.
+ *
+ * {@link isSyncedWithPeer} asks a different question: does each side have
+ * everything? They differ for a namespace that is not replicating (the peer
+ * has not started it, or we have no state for it). This ignores what is still
+ * wanted there, because it cannot be sent. isSyncedWithPeer does not.
+ *
+ * Namespaces the peer is blocked in are skipped.
+ *
+ * @param {State} state
+ * @param {Pick<PeerSyncController, 'peerId' | 'syncCapability'>} peer
+ * @param {ReadonlyArray<Namespace>} namespaces
+ */
+export function isPeerFinished(state, { peerId, syncCapability }, namespaces) {
+  for (const ns of namespaces) {
+    if (syncCapability[ns] === 'blocked') continue
+    const remoteState = getOwn(state[ns].remoteStates, peerId)
+    if (!remoteState || remoteState.status === 'stopped') continue
+    if (remoteState.status === 'starting') return false
+    if (remoteState.want || remoteState.wanted) return false
   }
   return true
 }

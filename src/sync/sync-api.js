@@ -4,6 +4,7 @@ import { SyncState } from './sync-state.js'
 import { PeerSyncController } from './peer-sync-controller.js'
 import {
   getSyncEnabledState,
+  isPeerFinished,
   isSynced,
   isSyncedWithPeer,
 } from './sync-rules.js'
@@ -24,6 +25,7 @@ import {
   PeerDisconnectedError,
 } from '../errors.js'
 import { peerIdFromNoise } from '../lib/noise-secret-stream-helpers.js'
+import { getOwn } from '../lib/get-own.js'
 import { noop } from '../utils.js'
 import { defaultMakeWebsocket } from '../lib/server-request.js'
 
@@ -39,6 +41,8 @@ export const kRescindFullStopRequest = Symbol('foreground')
 export const kWaitForSyncWithPeer = Symbol('wait for sync with peer')
 
 const DEFAULT_INITIAL_PEER_WAIT_MS = 2000
+/** Stop waiting for a peer whose sync has made no progress for this long */
+const FINISHING_STALL_TIMEOUT_MS = 30_000
 
 /**
  * @typedef {'initial' | 'full'} SyncType
@@ -75,7 +79,7 @@ const DEFAULT_INITIAL_PEER_WAIT_MS = 2000
 /**
  * @typedef {object} State
  * @property {{ isSyncEnabled: boolean }} initial state of initial namespace syncing (auth, config, and blob index) for local device
- * @property {{ isSyncEnabled: boolean }} data state of data namespace syncing (data and blob) for local device
+ * @property {{ isSyncEnabled: boolean, status: 'stopped' | 'syncing' | 'stopping' }} data state of data namespace syncing (data and blob) for local device. `status` is `'stopping'` after {@link SyncApi.stop} while peers that were mid data transfer finish. `isSyncEnabled` is true unless `status` is `'stopped'`.
  * @property {Record<string, RemoteDeviceSyncState>} remoteDeviceSyncState sync states for remote peers
  */
 
@@ -96,6 +100,11 @@ export class SyncApi extends TypedEmitter {
   /** @type {Map<string, PeerSyncController>} */
   #pscByPeerId = new Map()
   #wantsToSyncData = false
+  /**
+   * Peers still finishing data sync after {@link stop}
+   * @type {Map<PeerSyncController, { progress: string, stallTimer: ReturnType<typeof setTimeout> }>}
+   */
+  #finishing = new Map()
   #wantsToConnectToServers = false
   #hasRequestedFullStop = false
   /** @type {SyncEnabledState} */
@@ -218,32 +227,20 @@ export class SyncApi extends TypedEmitter {
    * @returns {State}
    */
   #getState(namespaceSyncState) {
-    const remoteDeviceSyncState = getRemoteDevicesSyncState(
-      namespaceSyncState,
-      this.#peerSyncControllers.values()
-    )
-
-    switch (this.#previousSyncEnabledState) {
-      case 'none':
-        return {
-          initial: { isSyncEnabled: false },
-          data: { isSyncEnabled: false },
-          remoteDeviceSyncState,
-        }
-      case 'presync':
-        return {
-          initial: { isSyncEnabled: true },
-          data: { isSyncEnabled: false },
-          remoteDeviceSyncState,
-        }
-      case 'all':
-        return {
-          initial: { isSyncEnabled: true },
-          data: { isSyncEnabled: true },
-          remoteDeviceSyncState,
-        }
-      default:
-        throw new ExhaustivenessError({ value: this.#previousSyncEnabledState })
+    const isStopping = this.#finishing.size > 0
+    /** @type {State['data']['status']} */
+    let status = 'stopped'
+    if (isStopping) status = 'stopping'
+    else if (this.#previousSyncEnabledState === 'all') status = 'syncing'
+    return {
+      initial: {
+        isSyncEnabled: isStopping || this.#previousSyncEnabledState !== 'none',
+      },
+      data: { isSyncEnabled: status !== 'stopped', status },
+      remoteDeviceSyncState: getRemoteDevicesSyncState(
+        namespaceSyncState,
+        this.#peerSyncControllers.values()
+      ),
     }
   }
 
@@ -290,12 +287,61 @@ export class SyncApi extends TypedEmitter {
       this.#l.log(`Setting sync enabled state to "${syncEnabledState}"`)
     }
     for (const peerSyncController of this.#peerSyncControllers.values()) {
-      peerSyncController.setSyncEnabledState(syncEnabledState)
+      const isFinishing = this.#updateFinishing(
+        peerSyncController,
+        namespaceSyncState
+      )
+      peerSyncController.setSyncEnabledState(
+        isFinishing ? 'all' : syncEnabledState
+      )
     }
 
-    this.#previousSyncEnabledState = syncEnabledState
+    // A finishing peer must not latch a full stop, or start() would cut it off
+    this.#previousSyncEnabledState =
+      syncEnabledState === 'none' && this.#finishing.size > 0
+        ? 'presync'
+        : syncEnabledState
 
     this.emit('sync-state', this.#getState(namespaceSyncState))
+  }
+
+  /**
+   * After {@link stop}, a peer that is mid data transfer keeps syncing data
+   * until it is finished, it disconnects, or its data want and wanted have not
+   * changed for {@link FINISHING_STALL_TIMEOUT_MS}.
+   *
+   * @param {PeerSyncController} psc
+   * @param {import('./sync-state.js').State} namespaceSyncState
+   * @returns {boolean} whether the peer keeps syncing data
+   */
+  #updateFinishing(psc, namespaceSyncState) {
+    if (
+      this.#wantsToSyncData ||
+      !psc.isReplicatingData ||
+      isPeerFinished(namespaceSyncState, psc, DATA_NAMESPACES)
+    ) {
+      this.#stopFinishing(psc)
+      return false
+    }
+    const progress = getDataSyncProgress(namespaceSyncState, psc.peerId)
+    const finishing = this.#finishing.get(psc)
+    if (finishing?.progress === progress) return true
+    clearTimeout(finishing?.stallTimer)
+    const stallTimer = setTimeout(() => {
+      this.#l.log('No data sync progress with %S, stopping', psc.peerId)
+      // Closes its data namespaces, so the update releases it
+      psc.setSyncEnabledState('presync')
+      this.#updateState()
+    }, FINISHING_STALL_TIMEOUT_MS)
+    stallTimer.unref()
+    this.#finishing.set(psc, { progress, stallTimer })
+    return true
+  }
+
+  /** @param {PeerSyncController} psc */
+  #stopFinishing(psc) {
+    clearTimeout(this.#finishing.get(psc)?.stallTimer)
+    this.#finishing.delete(psc)
   }
 
   /**
@@ -387,7 +433,9 @@ export class SyncApi extends TypedEmitter {
   }
 
   /**
-   * Stop syncing data cores.
+   * Stop syncing data cores. Peers that are mid data transfer with us finish
+   * first, and `getState().data.status` is `'stopping'` until they have. Peers
+   * that connect after this get no data.
    *
    * Pre-sync cores will continue syncing unless the app is backgrounded.
    */
@@ -635,6 +683,7 @@ export class SyncApi extends TypedEmitter {
       return
     }
     psc.dispose()
+    this.#stopFinishing(psc)
     this.#peerSyncControllers.delete(protomux)
     this.#pendingDiscoveryKeys.delete(protomux)
     // State is per device, so keep it while another connection to it is open
@@ -729,6 +778,24 @@ function assertAutostopDataSyncAfterIsValid(ms) {
   if (!(ms > 0 && ms <= 2 ** 31 - 1 && Number.isSafeInteger(ms))) {
     throw new AutoStopTimeoutError()
   }
+}
+
+/**
+ * @param {import('./sync-state.js').State} state
+ * @param {string} peerId
+ * @returns {string} changes whenever data moves between us and the peer
+ */
+function getDataSyncProgress(state, peerId) {
+  let progress = ''
+  for (const ns of DATA_NAMESPACES) {
+    const remoteState = getOwn(state[ns].remoteStates, peerId)
+    if (!remoteState) continue
+    // `have` only goes up, so a block sent while another becomes wanted still
+    // shows as progress
+    const { have, want, wanted } = remoteState
+    progress += `${ns}:${have}/${want}/${wanted} `
+  }
+  return progress
 }
 
 /**
