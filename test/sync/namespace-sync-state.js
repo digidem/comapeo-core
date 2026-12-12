@@ -237,7 +237,9 @@ test("state includes a core's blocks once its bitfield has loaded", async (t) =>
   const cm = createCoreManager(t)
   const { core } = cm.getWriterCore('config')
   await core.ready()
-  await core.append(['a', 'b'])
+  await core.append(['a', 'b', 'c'])
+  // Hypercore 11 state counts contiguous blocks without the bitfield
+  await core.clear(0)
 
   const syncState = new NamespaceSyncState({
     coreManager: cm,

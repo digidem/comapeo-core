@@ -24,6 +24,8 @@
       "@hyperswarm/secret-stream": [
         "./node_modules/@digidem/types/vendor/@hyperswarm/secret-stream/index.d.ts"
       ],
+      "protomux": ["./types/protomux/protomux.d.ts"],
+      "ready-resource": ["./types/ready-resource.d.ts"],
       "sodium-universal": [
         "./node_modules/@mapeo/crypto/types/sodium-universal.d.ts"
       ],
