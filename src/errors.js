@@ -640,6 +640,12 @@ export const JoinProjectCancelledError = createErrorClass({
   status: 499,
 })
 
+export const InviteCancelledByJoinerError = createErrorClass({
+  code: 'INVITE_CANCELLED_BY_JOINER_ERROR',
+  message: 'The join was cancelled by the joiner',
+  status: 499,
+})
+
 export const InitialSyncFailedError = createErrorClass({
   code: 'INITIAL_SYNC_FAILED_ERROR',
   message: 'Failed to perform initial sync with peers',
