@@ -738,10 +738,11 @@ export class MemberApi extends TypedEmitter {
       ])
       return await responsePromise
     } catch (e) {
-      // pEvent rejects with its own generic AbortError on signal abort,
-      // discarding the reason — the actual error (e.g. the joiner cancelling
-      // the join) is on `signal.reason`, so bubble that up when present.
-      if (e instanceof Error && e.name === 'AbortError') {
+      // The race can reject with pEvent's generic AbortError or with
+      // pAbort's wrapped `signal.reason`, so key off the signal itself. The
+      // actual error (e.g. the joiner cancelling the join) is on
+      // `signal.reason`, so bubble that up when present.
+      if (signal.aborted) {
         const { reason } = signal
         if (
           reason instanceof Error &&
