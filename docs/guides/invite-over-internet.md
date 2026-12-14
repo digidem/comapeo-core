@@ -185,6 +185,7 @@ try {
   // InviteDeniedByInviterError — invitor denied the request
   // AlreadyJoinedError — the invitor already has this device as a member.
   //   Carries the project's public ID as .projectId so the app can name it.
+  //   .projectId may be undefined if the other side is an older version.
   // JoinProjectCancelledError — cancelled by invitee
   throw error
 }

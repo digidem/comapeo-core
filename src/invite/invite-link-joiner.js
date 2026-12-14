@@ -89,7 +89,7 @@ const TERMINAL_STATUSES = new Set(['completed', 'failed'])
  *
  * @typedef {KnownError & { inviteId: string }} GenericJoinRequestError
  */
-/** @typedef {InstanceType<typeof AlreadyJoinedError> & { inviteId: string, projectId: string }} AlreadyJoinedJoinRequestError */
+/** @typedef {InstanceType<typeof AlreadyJoinedError> & { inviteId: string, projectId?: string }} AlreadyJoinedJoinRequestError */
 /** @typedef {GenericJoinRequestError | AlreadyJoinedJoinRequestError} JoinRequestError */
 
 /**
@@ -294,10 +294,10 @@ export class InviteLinkJoiner extends TypedEmitter {
         }
         if (reason === DenyInviteOverInternet_DenyReason.already_joined) {
           // Bubble the project id onto the error so the app can name the
-          // project the peer is already a member of. `projectId ?? ''` keeps
-          // the field a string for older inviters that don't send it.
+          // project the peer is already a member of.
+          // ProjectId may be undefined if used with an older client.
           throw Object.assign(new AlreadyJoinedError(), {
-            projectId: projectId ?? '',
+            projectId: projectId,
           })
         }
         throw new InviteDeniedByInviterError()
