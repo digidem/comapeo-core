@@ -1,6 +1,6 @@
 import * as b4a from 'b4a'
 import * as crypto from 'node:crypto'
-import WebSocket from 'ws'
+import { CORE_USER_AGENT, defaultMakeWebsocket } from './lib/server-request.js'
 import { PRESYNC_NAMESPACES } from './constants.js'
 import { pEvent } from 'p-event'
 import { InviteResponse_Decision } from './generated/rpc.js'
@@ -152,6 +152,7 @@ export class MemberApi extends TypedEmitter {
   #projectKey
   #rpc
   #makeWebsocket
+  #userAgent
   #getReplicationStream
   #waitForSyncWithPeer
   #getProjectSettings
@@ -183,7 +184,8 @@ export class MemberApi extends TypedEmitter {
    * @param {import('./local-peers.js').LocalPeers} opts.rpc
    * @param {Pick<InviteLinksApiForProject,'create'|'delete'|'deleteAll'|'getAll'|'getById'>} opts.inviteLinks
    * @param {Pick<InviteLinkRPC, 'on'|'removeListener'|'redeemAck'|'disconnect'|'markReady'|'accept'|'deny'|'cancelJoinAck'>} opts.inviteLinkRPC
-   * @param {(url: string) => WebSocket} [opts.makeWebsocket]
+   * @param {(url: string) => import('ws').WebSocket} [opts.makeWebsocket]
+   * @param {string} [opts.userAgent] `User-Agent` header for requests to servers
    * @param {() => ReplicationStream} opts.getReplicationStream
    * @param {(deviceId: string, namespaces: ReadonlyArray<Namespace>, abortSignal: AbortSignal) => Promise<void>} opts.waitForSyncWithPeer
    * @param {() => Promise<import('./mapeo-project.js').EditableProjectSettings>} opts.getProjectSettings
@@ -199,7 +201,8 @@ export class MemberApi extends TypedEmitter {
     rpc,
     inviteLinks,
     inviteLinkRPC,
-    makeWebsocket = (url) => new WebSocket(url),
+    makeWebsocket = defaultMakeWebsocket,
+    userAgent = CORE_USER_AGENT,
     getReplicationStream,
     waitForSyncWithPeer,
     getProjectSettings,
@@ -218,6 +221,7 @@ export class MemberApi extends TypedEmitter {
     this.#inviteLinks = inviteLinks
     this.#inviteLinkRPC = inviteLinkRPC
     this.#makeWebsocket = makeWebsocket
+    this.#userAgent = userAgent
     this.#getReplicationStream = getReplicationStream
     this.#waitForSyncWithPeer = waitForSyncWithPeer
     this.#getProjectSettings = getProjectSettings
@@ -907,7 +911,10 @@ export class MemberApi extends TypedEmitter {
       response = await fetch(requestUrl, {
         method: 'PUT',
         body: JSON.stringify(requestBody),
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': this.#userAgent,
+        },
       })
     } catch (e) {
       throw new NetworkError('Failed to add server peer due to network error', {

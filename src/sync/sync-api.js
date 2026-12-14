@@ -21,6 +21,7 @@ import {
 } from '../errors.js'
 import { peerIdFromNoise } from '../lib/noise-secret-stream-helpers.js'
 import { noop } from '../utils.js'
+import { defaultMakeWebsocket } from '../lib/server-request.js'
 
 /** @import { CoreOwnership as CoreOwnershipDoc } from '@comapeo/schema' */
 /** @import * as http from 'node:http' */
@@ -126,7 +127,7 @@ export class SyncApi extends TypedEmitter {
     coreManager,
     throttleMs = 200,
     roles,
-    makeWebsocket = (url) => new WebSocket(url),
+    makeWebsocket = defaultMakeWebsocket,
     getServerWebsocketUrls,
     getReplicationStream,
     logger,
