@@ -6,3 +6,5 @@
 /docs/
 /coverage/
 /proto/build/
+# Written by scripts/update-server-images.sh
+/test-e2e/server-images.json

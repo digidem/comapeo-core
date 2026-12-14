@@ -20,8 +20,7 @@ const CI_FLY_APP_PREFIX = process.env.FLY_APP_PREFIX
 const FLY_APP_PREFIX = CI_FLY_APP_PREFIX ?? 'comapeo-cloud-test-local-'
 // The image self-hosters deploy, so remote tests run against the latest release
 const REMOTE_SERVER_IMAGE =
-  process.env.REMOTE_SERVER_IMAGE ??
-  'docker.io/communityfirst/comapeo-cloud:latest'
+  process.env.REMOTE_SERVER_IMAGE ?? 'ghcr.io/digidem/comapeo-cloud:latest'
 const FLY_CONFIG_PATH = fileURLToPath(
   new URL('./fixtures/fly.toml', import.meta.url)
 )
@@ -137,6 +136,8 @@ async function createRemoteTestServer(t) {
           'SERVER_NAME=test server',
           '-e',
           'DEBUG=mapeo:*',
+          '-e',
+          'TELEMETRY=false',
         ],
         4 * 60_000
       )
@@ -185,6 +186,8 @@ async function createDockerTestServer(t, image) {
     'SERVER_BEARER_TOKEN=ignored',
     '--env',
     'SERVER_NAME=test server',
+    '--env',
+    'TELEMETRY=false',
     image,
   ])
 

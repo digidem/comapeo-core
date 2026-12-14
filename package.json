@@ -1,6 +1,6 @@
 {
   "name": "@comapeo/core",
-  "version": "8.0.0",
+  "version": "8.0.1",
   "description": "Offline p2p mapping library",
   "main": "src/index.js",
   "types": "dist/index.d.ts",
@@ -38,8 +38,9 @@
     "protobuf": "node ./scripts/build-messages.js",
     "db:generate:project": "drizzle-kit generate --dialect sqlite --schema src/schema/project.js --out drizzle/project",
     "db:generate:client": "drizzle-kit generate --dialect sqlite --schema src/schema/client.js --out drizzle/client",
-    "prepack": "npm run build",
-    "prepare": "husky install"
+    "write-version": "node scripts/write-version.js",
+    "prepack": "npm run write-version && npm run build",
+    "prepare": "npm run write-version && husky install"
   },
   "files": [
     "src",
