@@ -23,6 +23,10 @@ message AcceptInviteOverInternet {
   bytes inviteId = 1;
 }
 
+message CancelJoinOverInternet {
+  bytes inviteId = 1;
+}
+
 message RedeemInviteOverInternetAck {
   bytes inviteId = 1;
 }
@@ -32,5 +36,9 @@ message DenyInviteOverInternetAck {
 }
 
 message AcceptInviteOverInternetAck {
+  bytes inviteId = 1;
+}
+
+message CancelJoinOverInternetAck {
   bytes inviteId = 1;
 }

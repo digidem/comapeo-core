@@ -8,10 +8,12 @@ import {
   RedeemInviteOverInternet,
   DenyInviteOverInternet,
   AcceptInviteOverInternet,
+  CancelJoinOverInternet,
   DenyInviteOverInternet_DenyReason,
   RedeemInviteOverInternetAck,
   DenyInviteOverInternetAck,
   AcceptInviteOverInternetAck,
+  CancelJoinOverInternetAck,
 } from '../generated/invite.js'
 import { peerIdFromNoise } from '../lib/noise-secret-stream-helpers.js'
 import {
@@ -36,6 +38,8 @@ const MESSAGE_TYPES = {
   RedeemInviteOverInternetAck: 3,
   DenyInviteOverInternetAck: 4,
   AcceptInviteOverInternetAck: 5,
+  CancelJoinOverInternet: 6,
+  CancelJoinOverInternetAck: 7,
 }
 
 /**
@@ -43,9 +47,11 @@ const MESSAGE_TYPES = {
  * @property {(redeemed: RedeemInviteOverInternet, deviceId: string) => void} redeemed
  * @property {(denied: DenyInviteOverInternet, deviceId: string) => void} denied
  * @property {(accepted: AcceptInviteOverInternet, deviceId: string) => void} accepted
+ * @property {(cancelled: CancelJoinOverInternet, deviceId: string) => void} cancelled
  * @property {(ack: RedeemInviteOverInternetAck, deviceId: string) => void} redeem-ack
  * @property {(ack: DenyInviteOverInternetAck, deviceId: string) => void} deny-ack
  * @property {(ack: AcceptInviteOverInternetAck, deviceId: string) => void} accept-ack
+ * @property {(ack: CancelJoinOverInternetAck, deviceId: string) => void} cancel-ack
  * @property {(connection: AuthedNoiseStream) => void} connection-ready
  * @property {(connection: AuthedNoiseStream, deviceId: string) => void} connection
  * @property {(deviceId: string) => void} disconnected Emitted when a peer's invite-link connection is closed or disconnected
@@ -56,6 +62,7 @@ const MESSAGE_TYPES = {
  *   | RedeemInviteOverInternetAck
  *   | DenyInviteOverInternetAck
  *   | AcceptInviteOverInternetAck
+ *   | CancelJoinOverInternetAck
  * } InviteAck
  */
 
@@ -138,6 +145,20 @@ export class InviteLinkRPC extends TypedEmitter {
         onmessage: /** @param {Buffer} msg */ (msg) => {
           const parsed = AcceptInviteOverInternetAck.decode(msg)
           this.emit('accept-ack', parsed, deviceId)
+        },
+      },
+      {
+        encoding: cenc.raw,
+        onmessage: /** @param {Buffer} msg */ (msg) => {
+          const parsed = CancelJoinOverInternet.decode(msg)
+          this.emit('cancelled', parsed, deviceId)
+        },
+      },
+      {
+        encoding: cenc.raw,
+        onmessage: /** @param {Buffer} msg */ (msg) => {
+          const parsed = CancelJoinOverInternetAck.decode(msg)
+          this.emit('cancel-ack', parsed, deviceId)
         },
       },
     ]
@@ -328,6 +349,46 @@ export class InviteLinkRPC extends TypedEmitter {
   }
 
   /**
+   * Notify a peer that the join has been cancelled, so it can distinguish
+   * a user cancellation from a network failure.
+   * @param {Buffer} inviteId
+   * @param {string} deviceId
+   */
+  async cancelJoin(inviteId, deviceId) {
+    const msg = Buffer.from(
+      CancelJoinOverInternet.encode({ inviteId }).finish()
+    )
+    await this.#sendAndDrain(
+      deviceId,
+      MESSAGE_TYPES.CancelJoinOverInternet,
+      msg
+    )
+    // Wait for the ack so the connection stays open until the invitor has
+    // processed the cancellation, rather than racing a stream teardown.
+    await this.#awaitAck('cancel-ack', {
+      filter: ({ inviteId: receivedInviteId }) =>
+        receivedInviteId.equals(inviteId),
+      deviceId,
+      type: 'cancel',
+    })
+  }
+
+  /**
+   * @param {Buffer} inviteId
+   * @param {string} deviceId
+   */
+  async cancelJoinAck(inviteId, deviceId) {
+    const msg = Buffer.from(
+      CancelJoinOverInternetAck.encode({ inviteId }).finish()
+    )
+    await this.#sendAndDrain(
+      deviceId,
+      MESSAGE_TYPES.CancelJoinOverInternetAck,
+      msg
+    )
+  }
+
+  /**
    * @param {string} deviceId
    */
   async disconnect(deviceId) {
@@ -369,7 +430,7 @@ export class InviteLinkRPC extends TypedEmitter {
    * @param {object} options
    * @param {(ack: InviteAck) => boolean} options.filter
    * @param {string} options.deviceId
-   * @param {'redeem'|'accept'|'deny'} options.type
+   * @param {'redeem'|'accept'|'deny'|'cancel'} options.type
    * @returns {Promise<InviteAck>}
    */
   async #awaitAck(eventName, { filter, deviceId, type }) {

@@ -42,6 +42,10 @@ export class MockInviteLinkRPC extends TypedEmitter {
   denyCalls = []
   /** @type {{inviteId: Buffer, deviceId: string}[]} */
   denyAckCalls = []
+  /** @type {{inviteId: Buffer, deviceId: string}[]} */
+  cancelJoinCalls = []
+  /** @type {{inviteId: Buffer, deviceId: string}[]} */
+  cancelJoinAckCalls = []
   /** @type {string[]} */
   disconnectCalls = []
   /** @type {string[]} */
@@ -133,6 +137,22 @@ export class MockInviteLinkRPC extends TypedEmitter {
    */
   async denyAck(inviteId, deviceId) {
     this.denyAckCalls.push({ inviteId, deviceId })
+  }
+
+  /**
+   * @param {Buffer} inviteId
+   * @param {string} deviceId
+   */
+  async cancelJoin(inviteId, deviceId) {
+    this.cancelJoinCalls.push({ inviteId, deviceId })
+  }
+
+  /**
+   * @param {Buffer} inviteId
+   * @param {string} deviceId
+   */
+  async cancelJoinAck(inviteId, deviceId) {
+    this.cancelJoinAckCalls.push({ inviteId, deviceId })
   }
 
   /** @param {string} deviceId */

@@ -25,6 +25,9 @@ export declare function denyInviteOverInternet_DenyReasonToNumber(object: DenyIn
 export interface AcceptInviteOverInternet {
     inviteId: Buffer;
 }
+export interface CancelJoinOverInternet {
+    inviteId: Buffer;
+}
 export interface RedeemInviteOverInternetAck {
     inviteId: Buffer;
 }
@@ -32,6 +35,9 @@ export interface DenyInviteOverInternetAck {
     inviteId: Buffer;
 }
 export interface AcceptInviteOverInternetAck {
+    inviteId: Buffer;
+}
+export interface CancelJoinOverInternetAck {
     inviteId: Buffer;
 }
 export declare const RedeemInviteOverInternet: {
@@ -52,6 +58,12 @@ export declare const AcceptInviteOverInternet: {
     create<I extends Exact<DeepPartial<AcceptInviteOverInternet>, I>>(base?: I): AcceptInviteOverInternet;
     fromPartial<I extends Exact<DeepPartial<AcceptInviteOverInternet>, I>>(object: I): AcceptInviteOverInternet;
 };
+export declare const CancelJoinOverInternet: {
+    encode(message: CancelJoinOverInternet, writer?: _m0.Writer): _m0.Writer;
+    decode(input: _m0.Reader | Uint8Array, length?: number): CancelJoinOverInternet;
+    create<I extends Exact<DeepPartial<CancelJoinOverInternet>, I>>(base?: I): CancelJoinOverInternet;
+    fromPartial<I extends Exact<DeepPartial<CancelJoinOverInternet>, I>>(object: I): CancelJoinOverInternet;
+};
 export declare const RedeemInviteOverInternetAck: {
     encode(message: RedeemInviteOverInternetAck, writer?: _m0.Writer): _m0.Writer;
     decode(input: _m0.Reader | Uint8Array, length?: number): RedeemInviteOverInternetAck;
@@ -69,6 +81,12 @@ export declare const AcceptInviteOverInternetAck: {
     decode(input: _m0.Reader | Uint8Array, length?: number): AcceptInviteOverInternetAck;
     create<I extends Exact<DeepPartial<AcceptInviteOverInternetAck>, I>>(base?: I): AcceptInviteOverInternetAck;
     fromPartial<I extends Exact<DeepPartial<AcceptInviteOverInternetAck>, I>>(object: I): AcceptInviteOverInternetAck;
+};
+export declare const CancelJoinOverInternetAck: {
+    encode(message: CancelJoinOverInternetAck, writer?: _m0.Writer): _m0.Writer;
+    decode(input: _m0.Reader | Uint8Array, length?: number): CancelJoinOverInternetAck;
+    create<I extends Exact<DeepPartial<CancelJoinOverInternetAck>, I>>(base?: I): CancelJoinOverInternetAck;
+    fromPartial<I extends Exact<DeepPartial<CancelJoinOverInternetAck>, I>>(object: I): CancelJoinOverInternetAck;
 };
 type Builtin = Date | Function | Uint8Array | string | number | boolean | undefined;
 type DeepPartial<T> = T extends Builtin ? T : T extends Array<infer U> ? Array<DeepPartial<U>> : T extends ReadonlyArray<infer U> ? ReadonlyArray<DeepPartial<U>> : T extends {} ? {
