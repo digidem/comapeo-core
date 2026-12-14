@@ -19,8 +19,8 @@ import {
   InviteNotYetRedeemedError,
   InviteDeniedByInviterError,
   UnknownInviteIDError,
-  InviteAbortedError,
   JoinProjectCancelledError,
+  InviteCancelledByJoinerError,
   InviteConnectionError,
   AlreadyInvitingError,
 } from '../src/errors.js'
@@ -586,12 +586,83 @@ test('invite over internet can be cancelled by invitee', async (t) => {
     invitee.inviteLinks.cancelJoinRequest(inviteId),
   ])
 
-  // Accepting after the invitee disconnected should also fail
+  // Accepting after the invitee cancelled should fail with the
+  // cancellation error, not a network error. Wait a beat for the
+  // cancellation message to reach the invitor.
+  await delay(100)
   await assert.rejects(
     () => project.$member.acceptInviteLinkRequest(inviteId, deviceId),
-    (err) => ensureKnownError(err).code === InviteAbortedError.code,
+    (err) => ensureKnownError(err).code === InviteCancelledByJoinerError.code,
     'Accepting after cancel causes an error'
   )
+})
+
+test('invite over internet errors on inviter when invitee cancels after accept', async (t) => {
+  const managers = await createManagers(2, t, 'device_type_unspecified', {
+    useTestnet: true,
+  })
+  const [invitor, invitee] = managers
+
+  const projectId = await invitor.createProject({
+    name: 'Mapeo',
+    projectColor: '#123456',
+    projectDescription: 'fun project',
+  })
+  const project = await invitor.getProject(projectId)
+
+  const url = await project.$member.createInviteLink({
+    roleId: MEMBER_ROLE_ID,
+  })
+  const { inviteIdString: inviteId } = parseInviteURL(url)
+
+  const onInviteRedeemAttempt = pEvent(invitor, 'invite-link-join-request', {
+    multiArgs: true,
+    rejectionEvents: ['invite-link-join-request-error'],
+    timeout: 5000,
+  })
+  const onAccepted = pEvent(invitee.inviteLinks, 'join-request-update', {
+    timeout: 5000,
+    filter: (update) =>
+      update.inviteId === inviteId && update.status === 'accepted',
+  })
+  const onJoinError = pEvent(invitee.inviteLinks, 'join-request-error', {
+    timeout: 5000,
+    filter: (error) => error.inviteId === inviteId,
+  }).then((error) => {
+    throw error
+  })
+
+  invitee.inviteLinks.createJoinRequest(url)
+
+  const [invitedProjectId, deviceId, redeemInviteId] =
+    /** @type {[string, string, string]} */ (
+      /**@type unknown*/ (await onInviteRedeemAttempt)
+    )
+
+  assert.equal(invitedProjectId, projectId)
+  assert.equal(deviceId, invitee.deviceId)
+
+  // Start the accept, then cancel from the invitee side while the invitor
+  // is joining them (invite + initial sync in flight)
+  const onAcceptResult = project.$member.acceptInviteLinkRequest(
+    redeemInviteId,
+    deviceId
+  )
+  await onAccepted
+  invitee.inviteLinks.cancelJoinRequest(inviteId)
+
+  await Promise.all([
+    assert.rejects(
+      onAcceptResult,
+      (err) => ensureKnownError(err).code === InviteCancelledByJoinerError.code,
+      'Inviter gets a cancellation error, not a network error'
+    ),
+    assert.rejects(
+      onJoinError,
+      (err) => ensureKnownError(err).code === JoinProjectCancelledError.code,
+      'Invitee gets a cancellation error'
+    ),
+  ])
 })
 
 test('invite over internet errors if invitee uses invalid inviteId', async (t) => {

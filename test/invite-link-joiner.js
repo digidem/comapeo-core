@@ -698,5 +698,13 @@ test('cancel leaves the request in the list as failed', async () => {
   if (cancelled.status !== 'failed') throw new Error('expected failed status')
   assert.equal(cancelled.error, JoinProjectCancelledError.code)
 
+  // The invitor is told about the cancellation (by identity key), and the
+  // connection is disconnected when the request aborts
+  const identityKey = ctx.authenticatedPublicKey.toString('hex')
+  assert.deepEqual(mockRpc.cancelJoinCalls, [
+    { inviteId: ctx.inviteId, deviceId: identityKey },
+  ])
+  assert.deepEqual(mockRpc.disconnectCalls, [identityKey])
+
   ctx.connection.end()
 })
