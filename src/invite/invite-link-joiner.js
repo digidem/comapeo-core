@@ -107,7 +107,7 @@ const TERMINAL_STATUSES = new Set(['completed', 'failed'])
  * @typedef {object} InviteLinkJoinerOptions
  * @property {(swarmPublicKey: string, opts?: ConnectPeerOptions) => Promise<import('../lib/noise-secret-stream-helpers.js').AuthedNoiseStream>} options.connectPeer Connect to a remote peer
  * @property {Pick<InviteApi, 'on' | 'accept'>} options.inviteApi Invite API (on + accept only)
- * @property {Pick<InviteLinkRPC, 'once' | 'on'| 'acceptAck'|'denyAck'|'redeem'|'disconnect'|'waitForPeer'|'markReady'>} options.inviteLinkRPC
+ * @property {Pick<InviteLinkRPC, 'once' | 'on'| 'acceptAck'|'denyAck'|'redeem'|'disconnect'|'waitForPeer'|'markReady'|'cancelJoin'>} options.inviteLinkRPC
  * @property {() => Promise<{name?: string}>} options.getDeviceInfo Get the current user's device info (for the invitee name sent with the redeem)
  * @property {number} [options.defaultTimeout] Default timeout in ms for peer connection (default: 60_000)
  */
@@ -122,6 +122,7 @@ const TERMINAL_STATUSES = new Set(['completed', 'failed'])
  * @typedef {object} PendingJoinRequest
  * @property {AbortController} abortController
  * @property {JoinRequest} joinRequest
+ * @property {string} [identityKey] Identity key of the connected peer, once known
  */
 
 /**
@@ -228,9 +229,16 @@ export class InviteLinkJoiner extends TypedEmitter {
         signal,
       })
 
+      // Use the identity key from the handshake, not the swarm key from the URL
+      const identityPublicKeyHex =
+        connection.authenticatedPublicKey.toString('hex')
+      pending.identityKey = identityPublicKeyHex
+
       signal.addEventListener(
         'abort',
-        () => this.#inviteLinkRPC.disconnect(swarmPublicKey),
+        () => {
+          this.#inviteLinkRPC.disconnect(identityPublicKeyHex).catch(noop)
+        },
         { once: true }
       )
 
@@ -248,9 +256,12 @@ export class InviteLinkJoiner extends TypedEmitter {
       // It's okay if this rejection never gets handled
       onClose.catch(noop)
 
-      // Use the identity key from the handshake, not the swarm key from the URL
-      const identityPublicKeyHex =
-        connection.authenticatedPublicKey.toString('hex')
+      // A cancellation always wins the race, with its reason as the error
+      const onAbort = pEvent(signal, 'abort').then(() => {
+        throw signal.reason
+      })
+      // It's okay if this rejection never gets handled
+      onAbort.catch(noop)
 
       await this.#inviteLinkRPC.waitForPeer(identityPublicKeyHex)
 
@@ -295,18 +306,20 @@ export class InviteLinkJoiner extends TypedEmitter {
 
       // Send redeem and wait for ack
       const { name = '' } = await this.#getDeviceInfo()
-      await this.#inviteLinkRPC.redeem(
+      const redeemCall = this.#inviteLinkRPC.redeem(
         name,
         inviteIdBuffer,
         identityPublicKeyHex
       )
+      redeemCall.catch(noop)
+      await Promise.race([redeemCall, onAbort])
 
       // Make available to local-peers and regular invite RPC
       this.#inviteLinkRPC.markReady(identityPublicKeyHex)
 
       // Wait for the accept or deny to happen
       // This will throw on deny or close
-      await Promise.race([onAccept, onDeny, onClose])
+      await Promise.race([onAccept, onDeny, onClose, onAbort])
 
       // Tell the invitor we've marked the connection as ready
       await this.#inviteLinkRPC.acceptAck(inviteIdBuffer, identityPublicKeyHex)
@@ -316,14 +329,14 @@ export class InviteLinkJoiner extends TypedEmitter {
       this.emit('join-request-update', pending.joinRequest)
 
       // Race: wait for invite vs connection close
-      const invite = await Promise.race([onInvited, onClose])
+      const invite = await Promise.race([onInvited, onClose, onAbort])
 
       const joinProject = this.#inviteApi.accept(
         /** @type {{ inviteId: string }} */ (invite)
       )
       // A dropped connection during the join's initial sync is a connection
       // loss, not a sync failure.
-      const projectId = await Promise.race([joinProject, onClose])
+      const projectId = await Promise.race([joinProject, onClose, onAbort])
       joinProject.catch(noop)
 
       // Completed
@@ -336,6 +349,9 @@ export class InviteLinkJoiner extends TypedEmitter {
 
       connection.end()
     } catch (e) {
+      // A user cancellation already finalized this request with its own
+      // error, so there is nothing left to report or tear down.
+      if (pending.joinRequest.status === 'failed') return
       // Failed
       const error = wrapNetworkError(e, pending.joinRequest.inviteId)
       pending.joinRequest = {
@@ -346,7 +362,9 @@ export class InviteLinkJoiner extends TypedEmitter {
       this.emit('join-request-update', pending.joinRequest)
       this.emit('join-request-error', error)
 
-      if (connection) {
+      // When the request was cancelled the abort listener above already
+      // disconnected, so no teardown is needed here.
+      if (connection && !signal.aborted) {
         // Use the identity key from the handshake, not the swarm key from the URL
         const identityPublicKeyHex =
           connection.authenticatedPublicKey.toString('hex')
@@ -389,19 +407,48 @@ export class InviteLinkJoiner extends TypedEmitter {
   /**
    * Cancel an in-flight join request.
    *
-   * The request transitions to `failed` (with `JoinProjectCancelledError`) and
-   * remains in the list — it is not removed.
+   * The request immediately transitions to `failed` (with
+   * `JoinProjectCancelledError`, or the given reason) and remains in the
+   * list — it is not removed. Cancelling a request that has already
+   * completed or failed is a no-op.
    *
    * @param {string} inviteId Hex invite ID
    * @param {Error} [reason] Reason for cancellation. Defaults to a generic cancellation error.
-   * @returns {void}
+   * @returns {Promise<void>}
    */
-  cancelJoinRequest(inviteId, reason) {
+  async cancelJoinRequest(inviteId, reason) {
     const pending = this.#requests.get(inviteId)
     if (!pending) {
       throw new JoinRequestNotFoundError({ inviteId })
     }
-    pending.abortController.abort(reason ?? new JoinProjectCancelledError())
+    if (TERMINAL_STATUSES.has(pending.joinRequest.status)) return
+
+    // User intent wins: finalize immediately, before any in-flight network
+    // error (e.g. the invitor tearing down the connection as a result of
+    // this cancellation) can be reported instead.
+    const error = /** @type {JoinRequestError} */ (
+      Object.assign(
+        ensureKnownError(reason ?? new JoinProjectCancelledError()),
+        { inviteId }
+      )
+    )
+    pending.joinRequest = {
+      ...pending.joinRequest,
+      status: 'failed',
+      error: error.code,
+    }
+    this.emit('join-request-update', pending.joinRequest)
+    this.emit('join-request-error', error)
+
+    // Tell the invitor this is a user cancellation (not a network failure)
+    // before the abort below tears the connection down. Guarded on identityKey
+    // so a cancel while still connecting (no connection yet) just aborts.
+    if (pending.identityKey) {
+      await this.#inviteLinkRPC
+        .cancelJoin(Buffer.from(inviteId, 'hex'), pending.identityKey)
+        .catch(noop)
+    }
+    pending.abortController.abort(error)
   }
 }
 
