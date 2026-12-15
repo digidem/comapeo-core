@@ -17,6 +17,7 @@ import { MockInviteLinkRPC } from './helpers/invite-link-rpc.js'
 import {
   InvalidInviteURLKeyParameterError,
   InvalidInviteURLRoleError,
+  InvalidInviteURLVersion,
   MissingInviteURLParameter,
 } from '../src/errors.js'
 import { CrockfordBase32 } from 'crockford-base32'
@@ -56,7 +57,7 @@ test('parseInviteURL throws on non-32-byte invite id', () => {
   const shortKey = CrockfordBase32.encode(randomBytes(16))
   const url = `https://i.comapeo.app/invite/#i=${shortKey}&d=${CrockfordBase32.encode(
     randomBytes(32)
-  )}&n=test&p=test&e=${Math.floor(Date.now() / 1000)}&r=m`
+  )}&n=test&p=test&e=${Math.floor(Date.now() / 1000)}&r=m&v=${URL_VERSION}`
 
   assert.throws(
     () => parseInviteURL(url),
@@ -72,7 +73,9 @@ test('parseInviteURL throws on non-32-byte swarm public key', () => {
   const shortKey = CrockfordBase32.encode(randomBytes(16))
   const url = `https://i.comapeo.app/invite/#i=${CrockfordBase32.encode(
     randomBytes(32)
-  )}&d=${shortKey}&n=test&p=test&e=${Math.floor(Date.now() / 1000)}&r=m`
+  )}&d=${shortKey}&n=test&p=test&e=${Math.floor(
+    Date.now() / 1000
+  )}&r=m&v=${URL_VERSION}`
 
   assert.throws(
     () => parseInviteURL(url),
@@ -88,12 +91,13 @@ test('parseInviteURL throws on missing role param', () => {
     randomBytes(32)
   )}&d=${CrockfordBase32.encode(randomBytes(32))}&n=test&p=test&e=${Math.floor(
     Date.now() / 1000
-  )}`
+  )}&v=${URL_VERSION}`
 
   assert.throws(
     () => parseInviteURL(url),
     {
       code: MissingInviteURLParameter.code,
+      message: /missing the r parameter/,
     },
     'should throw MissingInviteURLParameter when r is missing'
   )
@@ -104,7 +108,7 @@ test('parseInviteURL throws on invalid role value', () => {
     randomBytes(32)
   )}&d=${CrockfordBase32.encode(randomBytes(32))}&n=test&p=test&e=${Math.floor(
     Date.now() / 1000
-  )}&r=x`
+  )}&r=x&v=${URL_VERSION}`
 
   assert.throws(
     () => parseInviteURL(url),
@@ -113,6 +117,57 @@ test('parseInviteURL throws on invalid role value', () => {
     },
     'should throw InvalidInviteURLRoleError for unknown role value'
   )
+})
+
+test('parseInviteURL throws on missing version param', () => {
+  const url = `https://i.comapeo.app/invite/#i=${CrockfordBase32.encode(
+    randomBytes(32)
+  )}&d=${CrockfordBase32.encode(randomBytes(32))}&n=test&p=test&e=${Math.floor(
+    Date.now() / 1000
+  )}&r=m`
+
+  assert.throws(
+    () => parseInviteURL(url),
+    {
+      code: MissingInviteURLParameter.code,
+      message: /missing the v parameter/,
+    },
+    'should throw MissingInviteURLParameter when v is missing'
+  )
+})
+
+test('parseInviteURL checks the version before other params', async (t) => {
+  const otherVersion = String(Number(URL_VERSION) + 1)
+  const key = (byteLength = 32) =>
+    CrockfordBase32.encode(randomBytes(byteLength))
+  const expiry = Math.floor(Date.now() / 1000)
+
+  const linksWithoutVersion = {
+    'otherwise valid link': `i=${key()}&d=${key()}&n=test&p=test&e=${expiry}&r=m`,
+    'missing params': `i=${key()}`,
+    'unknown role value': `i=${key()}&d=${key()}&n=test&p=test&e=${expiry}&r=x`,
+    'wrong-length invite id': `i=${key(
+      16
+    )}&d=${key()}&n=test&p=test&e=${expiry}&r=m`,
+    'wrong-length swarm public key': `i=${key()}&d=${key(
+      48
+    )}&n=test&p=test&e=${expiry}&r=m`,
+  }
+
+  for (const [name, params] of Object.entries(linksWithoutVersion)) {
+    await t.test(name, () => {
+      for (const hash of [
+        `${params}&v=${otherVersion}`,
+        `v=${otherVersion}&${params}`,
+      ]) {
+        assert.throws(
+          () => parseInviteURL(`https://i.comapeo.app/invite/#${hash}`),
+          { code: InvalidInviteURLVersion.code },
+          'should throw InvalidInviteURLVersion whatever else the link contains'
+        )
+      }
+    })
+  }
 })
 
 test('List pending invites over internet', async () => {

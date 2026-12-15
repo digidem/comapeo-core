@@ -1,6 +1,6 @@
 {
   "name": "@comapeo/core",
-  "version": "8.0.0",
+  "version": "8.0.1",
   "description": "Offline p2p mapping library",
   "main": "src/index.js",
   "types": "dist/index.d.ts",
@@ -38,8 +38,9 @@
     "protobuf": "node ./scripts/build-messages.js",
     "db:generate:project": "drizzle-kit generate --dialect sqlite --schema src/schema/project.js --out drizzle/project",
     "db:generate:client": "drizzle-kit generate --dialect sqlite --schema src/schema/client.js --out drizzle/client",
-    "prepack": "npm run build",
-    "prepare": "husky install"
+    "write-version": "node scripts/write-version.js",
+    "prepack": "npm run write-version && npm run build",
+    "prepare": "npm run write-version && husky install"
   },
   "files": [
     "src",
@@ -124,7 +125,7 @@
   "homepage": "https://github.com/digidem/comapeo-core#readme",
   "devDependencies": {
     "@bufbuild/buf": "^1.26.1",
-    "@comapeo/cloud": "^0.4.0",
+    "@comapeo/cloud": "^1.0.1",
     "@comapeo/core2.0.1": "npm:@comapeo/core@2.0.1",
     "@comapeo/core4.1.4": "npm:@comapeo/core@^4.1.4",
     "@comapeo/ipc": "^2.1.0",
