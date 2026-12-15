@@ -342,7 +342,7 @@ export class MapeoProject extends ReadyResource {
     /** @type {(versionId: string) => Promise<string | undefined>} */
     const getDeviceIdForVersionId = async (...args) => {
       try {
-        return this.$originalVersionIdToDeviceId(...args)
+        return await this.$originalVersionIdToDeviceId(...args)
       } catch (e) {
         if (e instanceof NotFoundError) return undefined // core/ownership not synced yet
         throw e
