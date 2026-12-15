@@ -8,13 +8,25 @@ import { PeerNotFoundError } from '../../src/errors.js'
  * @property {string} [denyProjectId] If set, included in the deny payload (simulates the optional projectId field on DenyInviteOverInternet)
  * @property {boolean} [noResponse] If true, redeem does not emit any response events
  * @property {boolean} [throwOnMarkReady] If true, markReady throws PeerNotFoundError
+ * @property {Promise<unknown>} [waitForPeerGate] If set, waitForPeer awaits this before resolving
+ */
+
+/**
+ * @typedef {{
+ *   'wait-for-peer': (deviceId: string) => void,
+ *   accepted: (payload: { inviteId: Buffer }, deviceId: string) => void,
+ *   denied: (payload: { inviteId: Buffer, reason: string, projectId?: string }, deviceId: string) => void,
+ *   cancelled: (payload: { inviteId: Buffer }, deviceId: string) => void,
+ *   disconnected: (deviceId: string) => void,
+ *   connection: (stream: unknown, deviceId: string) => void
+ * }} MockInviteLinkRPCEvents
  */
 
 /**
  * Shared mock of InviteLinkRPC for use in both joiner and member-api tests.
  * Records all method calls for assertions.
  *
- * @extends {TypedEmitter}
+ * @extends {TypedEmitter<MockInviteLinkRPCEvents>}
  */
 export class MockInviteLinkRPC extends TypedEmitter {
   /** @type {TypedEmitter|undefined} */
@@ -27,6 +39,8 @@ export class MockInviteLinkRPC extends TypedEmitter {
   #noResponse
   /** @type {boolean} */
   #throwOnMarkReady
+  /** @type {Promise<unknown>|undefined} */
+  #waitForPeerGate
 
   /** @type {string[]} */
   waitForPeerCalls = []
@@ -60,6 +74,7 @@ export class MockInviteLinkRPC extends TypedEmitter {
     denyProjectId,
     noResponse = false,
     throwOnMarkReady = false,
+    waitForPeerGate,
   } = {}) {
     super()
     this.#inviteApi = inviteApi
@@ -67,11 +82,14 @@ export class MockInviteLinkRPC extends TypedEmitter {
     this.#denyProjectId = denyProjectId
     this.#noResponse = noResponse
     this.#throwOnMarkReady = throwOnMarkReady
+    this.#waitForPeerGate = waitForPeerGate
   }
 
   /** @param {string} deviceId */
   async waitForPeer(deviceId) {
     this.waitForPeerCalls.push(deviceId)
+    this.emit('wait-for-peer', deviceId)
+    if (this.#waitForPeerGate) await this.#waitForPeerGate
   }
 
   /**

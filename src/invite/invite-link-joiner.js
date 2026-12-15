@@ -228,6 +228,9 @@ export class InviteLinkJoiner extends TypedEmitter {
         timeout,
         signal,
       })
+      // Stop between steps rather than racing every await against the abort
+      // signal (see #isCancelled).
+      if (isCancelled(pending)) return
 
       // Use the identity key from the handshake, not the swarm key from the URL
       const identityPublicKeyHex =
@@ -264,6 +267,7 @@ export class InviteLinkJoiner extends TypedEmitter {
       onAbort.catch(noop)
 
       await this.#inviteLinkRPC.waitForPeer(identityPublicKeyHex)
+      if (isCancelled(pending)) return
 
       // Connected
       pending.joinRequest = { ...pending.joinRequest, status: 'connected' }
@@ -314,6 +318,8 @@ export class InviteLinkJoiner extends TypedEmitter {
       redeemCall.catch(noop)
       await Promise.race([redeemCall, onAbort])
 
+      if (isCancelled(pending)) return
+
       // Make available to local-peers and regular invite RPC
       this.#inviteLinkRPC.markReady(identityPublicKeyHex)
 
@@ -323,6 +329,7 @@ export class InviteLinkJoiner extends TypedEmitter {
 
       // Tell the invitor we've marked the connection as ready
       await this.#inviteLinkRPC.acceptAck(inviteIdBuffer, identityPublicKeyHex)
+      if (isCancelled(pending)) return
 
       // Accepted
       pending.joinRequest = { ...pending.joinRequest, status: 'accepted' }
@@ -331,6 +338,8 @@ export class InviteLinkJoiner extends TypedEmitter {
       // Race: wait for invite vs connection close
       const invite = await Promise.race([onInvited, onClose, onAbort])
 
+      if (isCancelled(pending)) return
+
       const joinProject = this.#inviteApi.accept(
         /** @type {{ inviteId: string }} */ (invite)
       )
@@ -338,6 +347,8 @@ export class InviteLinkJoiner extends TypedEmitter {
       // loss, not a sync failure.
       const projectId = await Promise.race([joinProject, onClose, onAbort])
       joinProject.catch(noop)
+
+      if (isCancelled(pending)) return
 
       // Completed
       pending.joinRequest = {
@@ -351,7 +362,7 @@ export class InviteLinkJoiner extends TypedEmitter {
     } catch (e) {
       // A user cancellation already finalized this request with its own
       // error, so there is nothing left to report or tear down.
-      if (pending.joinRequest.status === 'failed') return
+      if (isCancelled(pending)) return
       // Failed
       const error = wrapNetworkError(e, pending.joinRequest.inviteId)
       pending.joinRequest = {
@@ -454,6 +465,18 @@ export class InviteLinkJoiner extends TypedEmitter {
 
 /** @param {unknown} _x */
 function noop(_x) {}
+
+/**
+ * Whether a join request was cancelled. Cancellation finalizes the request
+ * as `failed` before aborting, and a genuine failure only happens via a throw
+ * that exits the join flow, so a `failed` status here means cancelled.
+ *
+ * @param {PendingJoinRequest} pending
+ * @returns {boolean}
+ */
+function isCancelled(pending) {
+  return pending.joinRequest.status === 'failed'
+}
 
 /**
  * Wrap network/transport errors in an InviteConnectionError, pass others through.

@@ -708,3 +708,52 @@ test('cancel leaves the request in the list as failed', async () => {
 
   ctx.connection.end()
 })
+
+test('cancel during an un-raced step stops the flow before redeem', async () => {
+  const ctx = makeTestContext()
+  const inviteApi = new MockInviteApi({ projectId: ctx.projectId })
+  /** @type {() => Promise<unknown>} */
+  let releaseWaitForPeer = () => Promise.resolve()
+  const waitForPeerGate = new Promise((resolve) => {
+    releaseWaitForPeer = () => {
+      resolve(null)
+      // The flow's post-gate work (status check + early return) is all
+      // microtasks, so this callback is guaranteed to run after it
+      return new Promise((resolveDone) => setImmediate(resolveDone))
+    }
+  })
+  const mockRpc = new MockInviteLinkRPC({
+    inviteApi,
+    waitForPeerGate,
+  })
+
+  const joiner = new InviteLinkJoiner({
+    connectPeer: async () => ctx.connection,
+    inviteApi: /** @type {InviteApi} */ (/** @type {unknown} */ (inviteApi)),
+    inviteLinkRPC: /** @type {any} */ (mockRpc),
+    getDeviceInfo: async () => ({ name: 'invitee' }),
+  })
+
+  const inviteId = ctx.inviteId.toString('hex')
+
+  // Wait until the flow reaches the gated waitForPeer
+  const onWaitingForPeer = pEvent(mockRpc, 'wait-for-peer', { timeout: 1000 })
+
+  joiner.createJoinRequest(ctx.url)
+
+  await onWaitingForPeer
+
+  await joiner.cancelJoinRequest(inviteId)
+
+  // Release the gate; the flow should notice the cancellation before redeeming
+  await releaseWaitForPeer()
+
+  assert.equal(mockRpc.redeemCalls.length, 0)
+  assert.equal(mockRpc.markReadyCalls.length, 0)
+
+  const cancelled = joiner.getJoinRequestById(inviteId)
+  if (cancelled.status !== 'failed') throw new Error('expected failed status')
+  assert.equal(cancelled.error, JoinProjectCancelledError.code)
+
+  ctx.connection.end()
+})
