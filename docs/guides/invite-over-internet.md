@@ -20,7 +20,10 @@
     ID as `.projectId`)
   - Cancellation: `cancelJoinRequest` immediately fails the request with
     `JoinProjectCancelledError` and notifies the invitor (with an ack, so the
-    invitor has processed it before the joiner's connection tears down). If the
+    invitor has processed it before the joiner's connection tears down). The
+    invitor's `project.$member` emits `invite-link-join-request-cancelled`
+    with `(deviceId, inviteId)`, whether the request was still pending or a
+    join was already in progress. If the
     initial sync never completed, the invitor blocks the joiner — link invites
     always use `leaveOnFail` — and `acceptInviteLinkRequest` rejects with
     `InviteCancelledByJoinerError`.
@@ -63,6 +66,12 @@ const url = await project.$member.createInviteLink({
 // cancel at any time
 await project.$member.cancelInviteLink(inviteId)
 // InvalidInternetInviteURLError
+
+// Learn when an invitee cancels a join request (or an in-progress join),
+// e.g. to dismiss the accept/deny prompt for that deviceId
+project.$member.on('invite-link-join-request-cancelled', (deviceId, inviteId) => {
+  // The invitee identified by deviceId cancelled their join request
+})
 
 // get curren list
 const [{
@@ -214,6 +223,7 @@ sequenceDiagram
     opt Joiner cancels the join
         J->>I: Cancel join over invite RPC
         I->>J: Cancel join ack
+        Note over I: project.$member emits invite-link-join-request-cancelled
         Note over I: acceptInviteLinkRequest rejects with InviteCancelledByJoinerError
     end
 ```

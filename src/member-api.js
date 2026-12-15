@@ -140,6 +140,7 @@ export const kHandleRedeemInviteOverInternet = Symbol(
 
 /**
  * @typedef {object} MemberEvents
+ * @property {(deviceId: string, inviteId: string) => void} invite-link-join-request-cancelled Emitted when the invitee of an invite link join request for one of this project's invites cancels the join, whether the request was still pending or a join was already in progress
  */
 
 /**
@@ -353,8 +354,9 @@ export class MemberApi extends TypedEmitter {
 
   /**
    * The joiner cancelled the join. Mark it so pending RPCs for this peer
-   * fail with a cancellation error rather than a network error, and abort
-   * any in-flight outbound invite to the peer.
+   * fail with a cancellation error rather than a network error, emit
+   * `invite-link-join-request-cancelled`, and abort any in-flight outbound
+   * invite to the peer.
    * @param {import('./generated/invite.js').CancelJoinOverInternet} cancel
    * @param {string} deviceId
    */
@@ -366,8 +368,10 @@ export class MemberApi extends TypedEmitter {
     // cancellation if this instance issued the invite (the peer redeemed
     // it against this project).
     this.#inviteLinkRPC.cancelJoinAck(cancel.inviteId, deviceId).catch(noop)
-    if (!this.#redeemedInvites.has(cancel.inviteId.toString('hex'))) return
+    const inviteIdString = cancel.inviteId.toString('hex')
+    if (!this.#redeemedInvites.has(inviteIdString)) return
     this.#joinerCancelled.add(deviceId)
+    this.emit('invite-link-join-request-cancelled', deviceId, inviteIdString)
     this.#outboundInvitesByDevice
       .get(deviceId)
       ?.abortController.abort(new InviteCancelledByJoinerError())

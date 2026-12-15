@@ -32,6 +32,7 @@ import {
 } from '../src/errors.js'
 import { CrockfordBase32 } from 'crockford-base32'
 import pDefer from 'p-defer'
+import { pEvent } from 'p-event'
 
 /** @import { ProjectJoinDetails } from '../src/generated/rpc.js' */
 /** @import WebSocket from 'ws' */
@@ -520,6 +521,19 @@ function emitCancel(rpc, inviteId, deviceId) {
   rpc.emit('cancelled', { inviteId: Buffer.from(inviteId, 'hex') }, deviceId)
 }
 
+test('emits invite-link-join-request-cancelled when the joiner cancels', async () => {
+  const { member, inviteLinkRPC, peerId, inviteId } =
+    await setupRedeemedInvite()
+
+  const onCancelled = pEvent(member, 'invite-link-join-request-cancelled', {
+    multiArgs: true,
+  })
+
+  emitCancel(inviteLinkRPC, inviteId, peerId)
+
+  assert.deepEqual(await onCancelled, [peerId, inviteId])
+})
+
 test('acceptInviteLinkRequest fails with the cancellation error once the joiner has cancelled', async () => {
   const { member, inviteLinkRPC, peerId, inviteId } =
     await setupRedeemedInvite()
@@ -606,6 +620,11 @@ test('a cancellation for an invite we did not issue is acked but ignored', async
   const { member, inviteLinkRPC, peerId, inviteId } =
     await setupRedeemedInvite()
 
+  let cancelledEmitted = false
+  member.on('invite-link-join-request-cancelled', () => {
+    cancelledEmitted = true
+  })
+
   const unknownInviteId = randomBytes(32).toString('hex')
   emitCancel(inviteLinkRPC, unknownInviteId, peerId)
 
@@ -617,7 +636,9 @@ test('a cancellation for an invite we did not issue is acked but ignored', async
     [unknownInviteId]
   )
 
-  // But the unknown invite does not cancel this project's pending join
+  // But the unknown invite does not cancel this project's pending join,
+  // and no cancellation event is emitted for it
+  assert.equal(cancelledEmitted, false)
   const decision = await member.acceptInviteLinkRequest(inviteId, peerId)
   assert.equal(decision, InviteResponse_Decision.ACCEPT)
 })

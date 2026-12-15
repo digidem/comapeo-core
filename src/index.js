@@ -41,6 +41,7 @@ export { MapeoManager } from './mapeo-manager.js'
  * @typedef {import('./member-api.js').InviteLink} MemberApi.InviteLink
  * @typedef {import('./member-api.js').InviteOptions} MemberApi.InviteOptions
  * @typedef {import('./member-api.js').InviteDecision} MemberApi.InviteDecision
+ * @typedef {import('./member-api.js').MemberEvents} MemberApi.MemberEvents
  * @typedef {import('./roles.js').RoleId} MemberApi.RoleId
  * @typedef {import('./roles.js').RoleIdForNewInvite} MemberApi.RoleIdForNewInvite
  * @typedef {import('./roles.js').RoleIdAssignableToOthers} MemberApi.RoleIdAssignableToOthers

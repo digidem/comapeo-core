@@ -577,6 +577,14 @@ test('invite over internet can be cancelled by invitee', async (t) => {
     'Redeem invite ID matches URL invite ID'
   )
 
+  // The invitor is notified on the project's member API when the invitee
+  // cancels, whether the request is pending or a join is in progress
+  const onRequestCancelled = pEvent(
+    project.$member,
+    'invite-link-join-request-cancelled',
+    { multiArgs: true, timeout: 5000 }
+  )
+
   // Cancel the join and wait for invitee's join to fail simultaneously
   await Promise.all([
     assert.rejects(
@@ -584,6 +592,14 @@ test('invite over internet can be cancelled by invitee', async (t) => {
       (err) => ensureKnownError(err).code === JoinProjectCancelledError.code
     ),
     invitee.inviteLinks.cancelJoinRequest(inviteId),
+    (async () => {
+      const [cancelledDeviceId, cancelledInviteId] =
+        /** @type {[string, string]} */ (
+          /** @type unknown */ (await onRequestCancelled)
+        )
+      assert.equal(cancelledDeviceId, deviceId)
+      assert.equal(cancelledInviteId, inviteId)
+    })(),
   ])
 
   // Accepting after the invitee cancelled should fail with the
