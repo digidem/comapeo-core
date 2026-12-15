@@ -493,9 +493,12 @@ function setup({
 
 /**
  * Set up a member with an internet invite that `peerId` has already redeemed.
- * @param {Parameters<typeof setup>[0]} [setupOptions]
+ * @param {Parameters<typeof setup>[0] & { peerId?: string }} [setupOptions]
  */
-async function setupRedeemedInvite(setupOptions = {}) {
+async function setupRedeemedInvite({
+  peerId = randomBytes(32).toString('hex'),
+  ...setupOptions
+} = {}) {
   const ctx = setup(setupOptions)
   const url = await ctx.member.createInviteLink({
     roleId: MEMBER_ROLE_ID,
@@ -504,7 +507,6 @@ async function setupRedeemedInvite(setupOptions = {}) {
   const invite = /** @type {InviteLinkRecord} */ (
     await ctx.inviteLinks.getById(inviteId)
   )
-  const peerId = randomBytes(32).toString('hex')
   await ctx.member[kHandleRedeemInviteOverInternet](peerId, invite)
   return { ...ctx, inviteId, invite, peerId }
 }
@@ -597,5 +599,68 @@ test('a new connection clears a stale joiner cancellation', async () => {
   await member[kHandleRedeemInviteOverInternet](peerId, invite)
 
   const decision = await member.acceptInviteLinkRequest(inviteId, peerId)
+  assert.equal(decision, InviteResponse_Decision.ACCEPT)
+})
+
+test('a cancellation for an invite we did not issue is acked but ignored', async () => {
+  const { member, inviteLinkRPC, peerId, inviteId } =
+    await setupRedeemedInvite()
+
+  const unknownInviteId = randomBytes(32).toString('hex')
+  emitCancel(inviteLinkRPC, unknownInviteId, peerId)
+
+  // We ack so the joiner doesn't wait out the ack timeout
+  assert.deepEqual(
+    inviteLinkRPC.cancelJoinAckCalls.map(({ inviteId }) =>
+      inviteId.toString('hex')
+    ),
+    [unknownInviteId]
+  )
+
+  // But the unknown invite does not cancel this project's pending join
+  const decision = await member.acceptInviteLinkRequest(inviteId, peerId)
+  assert.equal(decision, InviteResponse_Decision.ACCEPT)
+})
+
+test("a joiner cancellation for another project's invite does not affect this project's in-flight invite", async () => {
+  const inviteLinkRPC = new MockInviteLinkRPC()
+  const peerId = randomBytes(32).toString('hex')
+
+  // Two projects on one device share the invite-link RPC, as in production
+  // where MapeoManager owns a single InviteLinkRPC
+  const otherProject = await setupRedeemedInvite({ inviteLinkRPC, peerId })
+  const syncGate = pDefer()
+  const syncStarted = pDefer()
+  const thisProject = await setupRedeemedInvite({
+    inviteLinkRPC,
+    peerId,
+    waitForSyncWithPeer: (_deviceId, _namespaces, signal) => {
+      syncStarted.resolve()
+      return new Promise((resolve, reject) => {
+        syncGate.promise.then(resolve)
+        signal.addEventListener('abort', () => reject(signal.reason), {
+          once: true,
+        })
+      })
+    },
+  })
+
+  // This project is mid-invite, hanging in the initial sync
+  const onAccept = thisProject.member.acceptInviteLinkRequest(
+    thisProject.inviteId,
+    peerId
+  )
+
+  // Wait until the invite is in the initial sync before cancelling
+  await syncStarted.promise
+
+  // The joiner cancels the join for the other project
+  emitCancel(inviteLinkRPC, otherProject.inviteId, peerId)
+
+  // Both projects ack the cancellation...
+  assert.equal(inviteLinkRPC.cancelJoinAckCalls.length, 2)
+  // ...but this project's in-flight invite is unaffected
+  syncGate.resolve()
+  const decision = await onAccept
   assert.equal(decision, InviteResponse_Decision.ACCEPT)
 })

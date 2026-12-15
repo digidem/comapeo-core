@@ -360,8 +360,14 @@ export class MemberApi extends TypedEmitter {
    */
   #handleJoinerCancelled = (cancel, deviceId) => {
     if (!deviceId) return
-    this.#joinerCancelled.add(deviceId)
+    // The invite-link RPC is shared across projects, so a cancellation for
+    // another project's invite can arrive here too. Always ack so the
+    // joiner doesn't wait out the ack timeout, but only handle the
+    // cancellation if this instance issued the invite (the peer redeemed
+    // it against this project).
     this.#inviteLinkRPC.cancelJoinAck(cancel.inviteId, deviceId).catch(noop)
+    if (!this.#redeemedInvites.has(cancel.inviteId.toString('hex'))) return
+    this.#joinerCancelled.add(deviceId)
     this.#outboundInvitesByDevice
       .get(deviceId)
       ?.abortController.abort(new InviteCancelledByJoinerError())
