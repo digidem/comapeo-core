@@ -140,7 +140,9 @@ const {
 // Cancel the join at any time (use inviteId from the URL or joinRequest)
 // Cancelling transitions the request to 'failed' and leaves it in the list.
 // Cancelling a request that has already finished is a no-op.
-manager.inviteLinks.cancelJoinRequest(inviteIdString)
+// The promise resolves once the invitor has acked the cancellation and
+// the connection has torn down.
+await manager.inviteLinks.cancelJoinRequest(inviteIdString)
 // JoinRequestNotFoundError — no pending join for this invite ID
 
 // List all join requests: in-flight plus any that finished (failed/completed),

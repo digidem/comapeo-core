@@ -587,9 +587,7 @@ test('invite over internet can be cancelled by invitee', async (t) => {
   ])
 
   // Accepting after the invitee cancelled should fail with the
-  // cancellation error, not a network error. Wait a beat for the
-  // cancellation message to reach the invitor.
-  await delay(100)
+  // cancellation error, not a network error.
   await assert.rejects(
     () => project.$member.acceptInviteLinkRequest(inviteId, deviceId),
     (err) => ensureKnownError(err).code === InviteCancelledByJoinerError.code,
@@ -649,9 +647,12 @@ test('invite over internet errors on inviter when invitee cancels after accept',
     deviceId
   )
   await onAccepted
-  invitee.inviteLinks.cancelJoinRequest(inviteId)
 
+  // Cancel while the invitor is joining us, awaiting the cancellation
+  // together with the inviter's and invitee's error outcomes so nothing is
+  // left unhandled in between
   await Promise.all([
+    invitee.inviteLinks.cancelJoinRequest(inviteId),
     assert.rejects(
       onAcceptResult,
       (err) => ensureKnownError(err).code === InviteCancelledByJoinerError.code,

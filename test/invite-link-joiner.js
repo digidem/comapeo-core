@@ -629,7 +629,7 @@ test('a new join request is allowed for the same invite after a previous failure
   assert.equal(fresh.status, 'connecting')
   assert.equal(fresh.inviteId, inviteId)
 
-  joiner.cancelJoinRequest(inviteId)
+  await joiner.cancelJoinRequest(inviteId)
   ctx.connection.end()
 })
 
@@ -690,8 +690,10 @@ test('cancel leaves the request in the list as failed', async () => {
     timeout: 1000,
     filter: ({ status }) => status === 'failed',
   })
-  joiner.cancelJoinRequest(inviteId)
-  await onFailed
+  // Await the cancellation together with the failed update: the error is
+  // emitted synchronously by cancelJoinRequest, so awaiting them separately
+  // would leave rejections unhandled in between
+  await Promise.all([joiner.cancelJoinRequest(inviteId), onFailed])
 
   // The cancelled request lingers in the list as failed (it is not removed)
   const cancelled = joiner.getJoinRequestById(inviteId)
