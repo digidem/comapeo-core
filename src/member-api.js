@@ -328,7 +328,7 @@ export class MemberApi extends TypedEmitter {
 
   /**
    * When a peer's invite-link connection is closed, remove them from the
-   * redeemed invites set and clear any cancellation marker.
+   * redeemed invites set.
    * @param {string} deviceId
    */
   #handlePeerDisconnect = (deviceId) => {
