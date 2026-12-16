@@ -69,15 +69,16 @@ const TERMINAL_STATUSES = new Set(['completed', 'failed'])
 
 /** @typedef {JoinRequestBase & { status: 'completed', projectId: string }} JoinRequestCompleted */
 
-/** @typedef {JoinRequestBase & { status: 'failed', error: string }} JoinRequestFailed */
+/** @typedef {JoinRequestBase & { status: 'failed', error: string, projectId?: string }} JoinRequestFailed */
 
 /**
  * A join request initiated via an invite URL. Listen to `join-request-update`
  * events for progress.
  *
- * `status` is a discriminant: `projectId` is only present when status is
- * `completed`, and `error` (an error code) is only present when status is
- * `failed`.
+ * `status` is a discriminant: `error` (an error code) is only present when
+ * status is `failed`, and `projectId` is present when status is `completed`
+ * or when a failed request was denied because the peer is already joined
+ * (`AlreadyJoinedError`).
  *
  * @typedef {JoinRequestConnecting | JoinRequestConnected | JoinRequestAccepted | JoinRequestCompleted | JoinRequestFailed} JoinRequest
  */
@@ -123,6 +124,7 @@ const TERMINAL_STATUSES = new Set(['completed', 'failed'])
  * @property {AbortController} abortController
  * @property {JoinRequest} joinRequest
  * @property {string} [identityKey] Identity key of the connected peer, once known
+ * @property {string} [projectId] Project id reported by the invitor on deny, if any
  */
 
 /**
@@ -297,9 +299,10 @@ export class InviteLinkJoiner extends TypedEmitter {
           throw new UnknownInviteIDError()
         }
         if (reason === DenyInviteOverInternet_DenyReason.already_joined) {
-          // Bubble the project id onto the error so the app can name the
-          // project the peer is already a member of.
+          // Bubble the project id onto the request and the error so the app
+          // can name the project the peer is already a member of.
           // ProjectId may be undefined if used with an older client.
+          if (projectId) pending.projectId = projectId
           throw Object.assign(new AlreadyJoinedError(), {
             projectId: projectId,
           })
@@ -369,6 +372,7 @@ export class InviteLinkJoiner extends TypedEmitter {
         ...pending.joinRequest,
         status: 'failed',
         error: error.code,
+        ...(pending.projectId ? { projectId: pending.projectId } : {}),
       }
       this.emit('join-request-update', pending.joinRequest)
       this.emit('join-request-error', error)

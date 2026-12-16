@@ -98,7 +98,8 @@ const {
 
 // Listen for join progress updates
 // update.status: 'connecting' | 'connected' | 'accepted' | 'completed' | 'failed'
-// update.projectId is set on 'completed'
+// update.projectId is set on 'completed', and on 'failed' when the invitor
+// denied the join because the peer is already joined (AlreadyJoinedError)
 // update.inviteId can be used to differantiat between concurrent invites
 // update.url is te original URL
 // update.error is the error code (string), set on 'failed'
@@ -121,6 +122,7 @@ manager.inviteLinks.on('join-request-update', (update) => {
     case 'failed':
       // Join failed — update.error has the error code (e.g. 'CONNECTION_LOST_ERROR')
       // Subscribe to 'join-request-error' for the full KnownError and its .cause
+      // On already-joined denials, update.projectId has the project ID
       break
   }
 })
@@ -140,7 +142,7 @@ const {
   url: originalUrl,
   status,     // 'connecting' | 'connected' | 'accepted' | 'completed' | 'failed'
   error,      // string | null — error code, set on 'failed'
-  projectId,  // string | undefined — set on 'completed'
+  projectId,  // string | undefined — set on 'completed', or on 'failed' for already-joined denials
 } = manager.inviteLinks.createJoinRequest(url)
 // ExistingJoinRequestError — an in-flight request already exists for this invite ID
 // A finished (failed/completed) request for the same invite ID is replaced with

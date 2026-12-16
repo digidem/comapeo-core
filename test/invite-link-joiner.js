@@ -293,6 +293,8 @@ test('deny: inviter denies the invite', async () => {
   // projectId — that field is only populated for the already_joined reason.
   assert.ok(!(lastError instanceof AlreadyJoinedError))
   assert.equal('projectId' in lastError, false)
+  assert.ok(failedUpdate)
+  assert.equal('projectId' in failedUpdate, false)
 
   // Failed requests persist in pending until the next createJoinRequest
   const failed = joiner.getJoinRequestById(ctx.inviteId.toString('hex'))
@@ -353,7 +355,7 @@ test('deny: inviter auto-denies an already-joined peer', async () => {
   ctx.connection.end()
 })
 
-test('deny: auto-deny already-joined peer bubbles the project id onto the error', async () => {
+test('deny: auto-deny already-joined peer bubbles the project id onto the error and the failed request', async () => {
   const ctx = makeTestContext()
   const inviteApi = new MockInviteApi({ projectId: ctx.projectId })
   const mockRpc = new MockInviteLinkRPC({
@@ -399,10 +401,11 @@ test('deny: auto-deny already-joined peer bubbles the project id onto the error'
   // inviteId is still attached to disambiguate concurrent join requests.
   assert.equal(alreadyJoined.inviteId, ctx.inviteId.toString('hex'))
 
-  // The failed JoinRequest still only records the error code.
+  // The failed JoinRequest records the project id alongside the error code.
   const failed = joiner.getJoinRequestById(ctx.inviteId.toString('hex'))
   assert.equal(failed.status, 'failed')
   assert.equal(failed.error, AlreadyJoinedError.code)
+  assert.equal(failed.projectId, ctx.projectId)
 
   ctx.connection.end()
 })
