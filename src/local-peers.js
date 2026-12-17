@@ -492,7 +492,11 @@ export class LocalPeers extends TypedEmitter {
   #peers = new Map()
   /** @type {Set<Peer>} */
   #lastEmittedPeers = new Set()
-  /** @type {Set<Promise<any>>} */
+  /**
+   * Connections that are still opening. `deviceId` is unknown until the Noise
+   * handshake has finished.
+   * @type {Set<{ promise: Promise<void>, deviceId: string | undefined }>}
+   */
   #opening = new Set()
 
   #l
@@ -527,7 +531,7 @@ export class LocalPeers extends TypedEmitter {
    * @returns {Promise<void>}
    */
   async sendMapShare(deviceId, mapShare) {
-    await this.#waitForPendingConnections()
+    await this.#waitForPendingConnections(deviceId)
     const peer = await this.#getPeerByDeviceId(deviceId)
     if (!peer.supportsMapShare()) {
       throw new MapShareNotSupportedByPeerError()
@@ -541,7 +545,7 @@ export class LocalPeers extends TypedEmitter {
    * @returns {Promise<void>}
    */
   async sendInvite(deviceId, invite) {
-    await this.#waitForPendingConnections()
+    await this.#waitForPendingConnections(deviceId)
     const peer = await this.#getPeerByDeviceId(deviceId)
     await peer.sendInvite(invite)
   }
@@ -552,7 +556,7 @@ export class LocalPeers extends TypedEmitter {
    * @returns {Promise<void>}
    */
   async sendInviteCancel(deviceId, inviteCancel) {
-    await this.#waitForPendingConnections()
+    await this.#waitForPendingConnections(deviceId)
     const peer = await this.#getPeerByDeviceId(deviceId)
     await peer.sendInviteCancel(inviteCancel)
   }
@@ -564,7 +568,7 @@ export class LocalPeers extends TypedEmitter {
    * @param {InviteResponse} inviteResponse
    */
   async sendInviteResponse(deviceId, inviteResponse) {
-    await this.#waitForPendingConnections()
+    await this.#waitForPendingConnections(deviceId)
     const peer = await this.#getPeerByDeviceId(deviceId)
     await peer.sendInviteResponse(inviteResponse)
   }
@@ -574,7 +578,7 @@ export class LocalPeers extends TypedEmitter {
    * @param {ProjectJoinDetails} details
    */
   async sendProjectJoinDetails(deviceId, details) {
-    await this.#waitForPendingConnections()
+    await this.#waitForPendingConnections(deviceId)
     const peer = await this.#getPeerByDeviceId(deviceId)
     await peer.sendProjectJoinDetails(details)
   }
@@ -585,7 +589,7 @@ export class LocalPeers extends TypedEmitter {
    * @param {DeviceInfo} deviceInfo device info to send
    */
   async sendDeviceInfo(deviceId, deviceInfo) {
-    await this.#waitForPendingConnections()
+    await this.#waitForPendingConnections(deviceId)
     const peer = await this.#getPeerByDeviceId(deviceId)
     await peer.sendDeviceInfo(deviceInfo)
   }
@@ -595,7 +599,7 @@ export class LocalPeers extends TypedEmitter {
    * @param {Buffer} buf
    */
   async [kTestOnlySendRawInvite](deviceId, buf) {
-    await this.#waitForPendingConnections()
+    await this.#waitForPendingConnections(deviceId)
     const peer = await this.#getPeerByDeviceId(deviceId)
     peer[kTestOnlySendRawInvite](buf)
   }
@@ -628,11 +632,17 @@ export class LocalPeers extends TypedEmitter {
     )
 
     const deferredOpen = pDefer()
-    this.#opening.add(deferredOpen.promise)
+    const opening = {
+      promise: deferredOpen.promise,
+      deviceId: noiseStream.remotePublicKey
+        ? peerIdFromNoise(protomux.stream)
+        : undefined,
+    }
+    this.#opening.add(opening)
     // Called when either the peer opens or disconnects before open
     const done = () => {
       deferredOpen.resolve()
-      this.#opening.delete(deferredOpen.promise)
+      this.#opening.delete(opening)
     }
 
     const makePeer = this.#makePeer.bind(this, protomux, done)
@@ -650,9 +660,11 @@ export class LocalPeers extends TypedEmitter {
     })
 
     noiseStream.opened.then((opened) => {
+      if (!opened) return
+      opening.deviceId = peerIdFromNoise(protomux.stream)
       // Once the noise stream is opened, we attempt to open the channel ourself
       // (the peer may have already done this, in which case this is a no-op)
-      if (opened) makePeer()
+      makePeer()
     })
 
     return outerStream
@@ -910,10 +922,25 @@ export class LocalPeers extends TypedEmitter {
   }
 
   /**
-   * Wait for any connections that are currently opening
+   * Wait for connections to a device that are currently opening. A connection
+   * to another device, however slow, does not hold up the send.
+   *
+   * @param {string} deviceId
    */
-  #waitForPendingConnections() {
-    return timeoutPromise(Promise.all(this.#opening), {
+  #waitForPendingConnections(deviceId) {
+    const pending = []
+    for (const opening of this.#opening) {
+      if (opening.deviceId === deviceId) {
+        pending.push(opening.promise)
+      }
+      // Only in unit tests, which connect streams before the Noise handshake.
+      // In the app, local discovery hands over a connection once the
+      // handshake is done, so its device is always known.
+      if (opening.deviceId === undefined) {
+        pending.push(opening.promise)
+      }
+    }
+    return timeoutPromise(Promise.all(pending), {
       milliseconds: SEND_TIMEOUT,
     })
   }
