@@ -9,6 +9,11 @@ export interface RedeemInviteOverInternet {
 export interface DenyInviteOverInternet {
   inviteId: Buffer;
   reason: DenyInviteOverInternet_DenyReason;
+  /**
+   * Populated only when reason == already_joined, so the joiner can surface
+   * which project the peer is already a member of.
+   */
+  projectId?: string | undefined;
 }
 
 export const DenyInviteOverInternet_DenyReason = {
@@ -63,6 +68,10 @@ export interface AcceptInviteOverInternet {
   inviteId: Buffer;
 }
 
+export interface CancelJoinOverInternet {
+  inviteId: Buffer;
+}
+
 export interface RedeemInviteOverInternetAck {
   inviteId: Buffer;
 }
@@ -72,6 +81,10 @@ export interface DenyInviteOverInternetAck {
 }
 
 export interface AcceptInviteOverInternetAck {
+  inviteId: Buffer;
+}
+
+export interface CancelJoinOverInternetAck {
   inviteId: Buffer;
 }
 
@@ -143,6 +156,9 @@ export const DenyInviteOverInternet = {
     if (message.reason !== DenyInviteOverInternet_DenyReason.unspecified) {
       writer.uint32(16).int32(denyInviteOverInternet_DenyReasonToNumber(message.reason));
     }
+    if (message.projectId !== undefined) {
+      writer.uint32(26).string(message.projectId);
+    }
     return writer;
   },
 
@@ -167,6 +183,13 @@ export const DenyInviteOverInternet = {
 
           message.reason = denyInviteOverInternet_DenyReasonFromJSON(reader.int32());
           continue;
+        case 3:
+          if (tag !== 26) {
+            break;
+          }
+
+          message.projectId = reader.string();
+          continue;
       }
       if ((tag & 7) === 4 || tag === 0) {
         break;
@@ -183,6 +206,7 @@ export const DenyInviteOverInternet = {
     const message = createBaseDenyInviteOverInternet();
     message.inviteId = object.inviteId ?? Buffer.alloc(0);
     message.reason = object.reason ?? DenyInviteOverInternet_DenyReason.unspecified;
+    message.projectId = object.projectId ?? undefined;
     return message;
   },
 };
@@ -227,6 +251,51 @@ export const AcceptInviteOverInternet = {
   },
   fromPartial<I extends Exact<DeepPartial<AcceptInviteOverInternet>, I>>(object: I): AcceptInviteOverInternet {
     const message = createBaseAcceptInviteOverInternet();
+    message.inviteId = object.inviteId ?? Buffer.alloc(0);
+    return message;
+  },
+};
+
+function createBaseCancelJoinOverInternet(): CancelJoinOverInternet {
+  return { inviteId: Buffer.alloc(0) };
+}
+
+export const CancelJoinOverInternet = {
+  encode(message: CancelJoinOverInternet, writer: _m0.Writer = _m0.Writer.create()): _m0.Writer {
+    if (message.inviteId.length !== 0) {
+      writer.uint32(10).bytes(message.inviteId);
+    }
+    return writer;
+  },
+
+  decode(input: _m0.Reader | Uint8Array, length?: number): CancelJoinOverInternet {
+    const reader = input instanceof _m0.Reader ? input : _m0.Reader.create(input);
+    let end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseCancelJoinOverInternet();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1:
+          if (tag !== 10) {
+            break;
+          }
+
+          message.inviteId = reader.bytes() as Buffer;
+          continue;
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skipType(tag & 7);
+    }
+    return message;
+  },
+
+  create<I extends Exact<DeepPartial<CancelJoinOverInternet>, I>>(base?: I): CancelJoinOverInternet {
+    return CancelJoinOverInternet.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CancelJoinOverInternet>, I>>(object: I): CancelJoinOverInternet {
+    const message = createBaseCancelJoinOverInternet();
     message.inviteId = object.inviteId ?? Buffer.alloc(0);
     return message;
   },
@@ -362,6 +431,51 @@ export const AcceptInviteOverInternetAck = {
   },
   fromPartial<I extends Exact<DeepPartial<AcceptInviteOverInternetAck>, I>>(object: I): AcceptInviteOverInternetAck {
     const message = createBaseAcceptInviteOverInternetAck();
+    message.inviteId = object.inviteId ?? Buffer.alloc(0);
+    return message;
+  },
+};
+
+function createBaseCancelJoinOverInternetAck(): CancelJoinOverInternetAck {
+  return { inviteId: Buffer.alloc(0) };
+}
+
+export const CancelJoinOverInternetAck = {
+  encode(message: CancelJoinOverInternetAck, writer: _m0.Writer = _m0.Writer.create()): _m0.Writer {
+    if (message.inviteId.length !== 0) {
+      writer.uint32(10).bytes(message.inviteId);
+    }
+    return writer;
+  },
+
+  decode(input: _m0.Reader | Uint8Array, length?: number): CancelJoinOverInternetAck {
+    const reader = input instanceof _m0.Reader ? input : _m0.Reader.create(input);
+    let end = length === undefined ? reader.len : reader.pos + length;
+    const message = createBaseCancelJoinOverInternetAck();
+    while (reader.pos < end) {
+      const tag = reader.uint32();
+      switch (tag >>> 3) {
+        case 1:
+          if (tag !== 10) {
+            break;
+          }
+
+          message.inviteId = reader.bytes() as Buffer;
+          continue;
+      }
+      if ((tag & 7) === 4 || tag === 0) {
+        break;
+      }
+      reader.skipType(tag & 7);
+    }
+    return message;
+  },
+
+  create<I extends Exact<DeepPartial<CancelJoinOverInternetAck>, I>>(base?: I): CancelJoinOverInternetAck {
+    return CancelJoinOverInternetAck.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<CancelJoinOverInternetAck>, I>>(object: I): CancelJoinOverInternetAck {
+    const message = createBaseCancelJoinOverInternetAck();
     message.inviteId = object.inviteId ?? Buffer.alloc(0);
     return message;
   },

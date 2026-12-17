@@ -7,6 +7,7 @@ import { InviteResponse_Decision } from './generated/rpc.js'
 import { DenyInviteOverInternet_DenyReason } from './generated/invite.js'
 import {
   noop,
+  pAbort,
   projectKeyToProjectInviteId,
   projectKeyToPublicId,
 } from './utils.js'
@@ -41,6 +42,7 @@ import {
   InviteAlreadyRedeemedError,
   InviteNotYetRedeemedError,
   PeerDisconnectedSinceRedeemingInviteError,
+  InviteCancelledByJoinerError,
   UnknownInviteIDError,
   CannotBlockSelfError,
   InitialSyncFailedError,
@@ -138,6 +140,7 @@ export const kHandleRedeemInviteOverInternet = Symbol(
 
 /**
  * @typedef {object} MemberEvents
+ * @property {(deviceId: string, inviteId: string) => void} invite-link-join-request-cancelled Emitted when the invitee of an invite link join request for one of this project's invites cancels the join, whether the request was still pending or a join was already in progress
  */
 
 /**
@@ -168,6 +171,10 @@ export class MemberApi extends TypedEmitter {
   /** @type {Map<string, Set<string>>} */
   #redeemedInvites = new Map()
 
+  /** Device IDs that sent a join cancellation rather than disconnecting */
+  /** @type {Set<string>} */
+  #joinerCancelled = new Set()
+
   /**
    * @param {Object} opts
    * @param {string} opts.deviceId public key of this device as hex string
@@ -177,7 +184,7 @@ export class MemberApi extends TypedEmitter {
    * @param {Buffer} opts.projectKey
    * @param {import('./local-peers.js').LocalPeers} opts.rpc
    * @param {Pick<InviteLinksApiForProject,'create'|'delete'|'deleteAll'|'getAll'|'getById'>} opts.inviteLinks
-   * @param {Pick<InviteLinkRPC, 'on'|'removeListener'|'redeemAck'|'disconnect'|'markReady'|'accept'|'deny'>} opts.inviteLinkRPC
+   * @param {Pick<InviteLinkRPC, 'on'|'removeListener'|'redeemAck'|'disconnect'|'markReady'|'accept'|'deny'|'cancelJoinAck'>} opts.inviteLinkRPC
    * @param {(url: string) => import('ws').WebSocket} [opts.makeWebsocket]
    * @param {string} [opts.userAgent] `User-Agent` header for requests to servers
    * @param {() => ReplicationStream} opts.getReplicationStream
@@ -224,12 +231,19 @@ export class MemberApi extends TypedEmitter {
     this.#getSwarmPublicKey = getSwarmPublicKey
 
     this.#inviteLinkRPC.on('disconnected', this.#handlePeerDisconnect)
+    this.#inviteLinkRPC.on('cancelled', this.#handleJoinerCancelled)
+    this.#inviteLinkRPC.on('connection', this.#handleInviteConnection)
   }
 
   async close() {
     this.#inviteLinkRPC.removeListener(
       'disconnected',
       this.#handlePeerDisconnect
+    )
+    this.#inviteLinkRPC.removeListener('cancelled', this.#handleJoinerCancelled)
+    this.#inviteLinkRPC.removeListener(
+      'connection',
+      this.#handleInviteConnection
     )
   }
 
@@ -328,6 +342,42 @@ export class MemberApi extends TypedEmitter {
   }
 
   /**
+   * A new invite-link connection from a peer starts a fresh join attempt,
+   * so any earlier cancellation marker no longer applies.
+   * @param {unknown} _connection
+   * @param {string} deviceId
+   */
+  #handleInviteConnection = (_connection, deviceId) => {
+    if (!deviceId) return
+    this.#joinerCancelled.delete(deviceId)
+  }
+
+  /**
+   * The joiner cancelled the join. Mark it so pending RPCs for this peer
+   * fail with a cancellation error rather than a network error, emit
+   * `invite-link-join-request-cancelled`, and abort any in-flight outbound
+   * invite to the peer.
+   * @param {import('./generated/invite.js').CancelJoinOverInternet} cancel
+   * @param {string} deviceId
+   */
+  #handleJoinerCancelled = (cancel, deviceId) => {
+    if (!deviceId) return
+    // The invite-link RPC is shared across projects, so a cancellation for
+    // another project's invite can arrive here too. Always ack so the
+    // joiner doesn't wait out the ack timeout, but only handle the
+    // cancellation if this instance issued the invite (the peer redeemed
+    // it against this project).
+    this.#inviteLinkRPC.cancelJoinAck(cancel.inviteId, deviceId).catch(noop)
+    const inviteIdString = cancel.inviteId.toString('hex')
+    if (!this.#redeemedInvites.has(inviteIdString)) return
+    this.#joinerCancelled.add(deviceId)
+    this.emit('invite-link-join-request-cancelled', deviceId, inviteIdString)
+    this.#outboundInvitesByDevice
+      .get(deviceId)
+      ?.abortController.abort(new InviteCancelledByJoinerError())
+  }
+
+  /**
    * Handle an incoming redeem attempt from the RPC layer.
    * @param {string} peerId
    * @param {InviteLinkRecord} invite
@@ -370,7 +420,8 @@ export class MemberApi extends TypedEmitter {
       await this.#inviteLinkRPC.deny(
         inviteIdBuffer,
         peerId,
-        DenyInviteOverInternet_DenyReason.already_joined
+        DenyInviteOverInternet_DenyReason.already_joined,
+        invite.projectId
       )
       await this.#inviteLinkRPC.disconnect(peerId)
 
@@ -394,6 +445,10 @@ export class MemberApi extends TypedEmitter {
    * @returns {Promise<InviteDecision>}
    */
   async acceptInviteLinkRequest(inviteId, deviceId) {
+    if (this.#joinerCancelled.has(deviceId)) {
+      throw new InviteCancelledByJoinerError()
+    }
+
     const redeemedSet = this.#redeemedInvites.get(inviteId)
     if (!redeemedSet || !redeemedSet.has(deviceId)) {
       throw new InviteNotYetRedeemedError()
@@ -411,6 +466,9 @@ export class MemberApi extends TypedEmitter {
       if (ensureKnownError(e).code === PeerNotFoundError.code) {
         throw new PeerDisconnectedSinceRedeemingInviteError()
       } else if (e instanceof RPCDisconnectBeforeAckError) {
+        if (this.#joinerCancelled.has(deviceId)) {
+          throw new InviteCancelledByJoinerError({ cause: e })
+        }
         throw new InviteAbortedError()
       } else throw e
     }
@@ -502,6 +560,11 @@ export class MemberApi extends TypedEmitter {
     this.#outboundInvitesByDevice.set(deviceId, { abortController })
 
     try {
+      // A cancellation that raced between the accept and the invite
+      if (this.#joinerCancelled.has(deviceId)) {
+        throw new InviteCancelledByJoinerError()
+      }
+
       const { name: invitorName } = await this.getById(this.#ownDeviceId)
       // since we are always getting #ownDeviceId,
       // this should never throw (see comment on getById), but it pleases ts
@@ -547,11 +610,6 @@ export class MemberApi extends TypedEmitter {
         invite,
         abortSignal
       )
-
-      // Though the invite is still arguably outgoing here, it can no longer
-      // be canceled.
-      this.#outboundInvitesByDevice.delete(deviceId)
-
       switch (inviteResponse.decision) {
         case InviteResponse_Decision.ALREADY:
         case InviteResponse_Decision.REJECT:
@@ -585,15 +643,21 @@ export class MemberApi extends TypedEmitter {
           try {
             await this.#waitForInitialSyncOrDisconnect(
               deviceId,
-              initialSyncTimeoutMs
+              initialSyncTimeoutMs,
+              abortSignal
             )
           } catch (e) {
             this.#l.log('ERROR: Could not initial sync with peer', e)
+            // A cancellation by the joiner is not a sync failure, so don't
+            // mask it as a generic sync failure
+            const cancelled =
+              ensureKnownError(e).code === InviteCancelledByJoinerError.code
             if (leaveOnFail) {
               this.#l.log('Removing member due to leave on fail flag')
               await this.remove(deviceId, { reason: 'failed initial sync' })
-              throw new InitialSyncFailedError()
             }
+            if (cancelled) throw e
+            if (leaveOnFail) throw new InitialSyncFailedError()
           }
 
           return inviteResponse.decision
@@ -608,6 +672,7 @@ export class MemberApi extends TypedEmitter {
       throw ensureKnownError(e)
     } finally {
       this.#outboundInvitesByDevice.delete(deviceId)
+      this.#joinerCancelled.delete(deviceId)
     }
   }
 
@@ -616,8 +681,9 @@ export class MemberApi extends TypedEmitter {
    * disconnects, rather than waiting out the timeout.
    * @param {string} deviceId
    * @param {number} [timeoutMs]
+   * @param {AbortSignal} [abortSignal] External abort signal (e.g. the invite being cancelled)
    */
-  async #waitForInitialSyncOrDisconnect(deviceId, timeoutMs) {
+  async #waitForInitialSyncOrDisconnect(deviceId, timeoutMs, abortSignal) {
     const peerGone = new AbortController()
     /** @param {{ deviceId: string }} peer */
     const onPeerRemove = (peer) => {
@@ -627,6 +693,7 @@ export class MemberApi extends TypedEmitter {
     }
     this.#rpc.on('peer-remove', onPeerRemove)
     const signals = [peerGone.signal]
+    if (abortSignal) signals.push(abortSignal)
     if (timeoutMs) signals.push(AbortSignal.timeout(timeoutMs))
     try {
       await this.#waitForSyncWithPeer(
@@ -675,11 +742,26 @@ export class MemberApi extends TypedEmitter {
     )
 
     try {
-      await this.#rpc.sendInvite(deviceId, invite)
+      await Promise.race([
+        this.#rpc.sendInvite(deviceId, invite),
+        pAbort(signal),
+      ])
       return await responsePromise
     } catch (e) {
-      if (e instanceof Error && e.name === 'AbortError') {
-        this.#l.log('ERROR: Timed out sending invite', e)
+      // The race can reject with pEvent's generic AbortError or with
+      // pAbort's wrapped `signal.reason`, so key off the signal itself. The
+      // actual error (e.g. the joiner cancelling the join) is on
+      // `signal.reason`, so bubble that up when present.
+      if (signal.aborted) {
+        const { reason } = signal
+        if (
+          reason instanceof Error &&
+          reason.name !== 'AbortError' &&
+          reason.name !== 'TimeoutError'
+        ) {
+          throw ensureKnownError(reason)
+        }
+        this.#l.log('ERROR: Aborted sending invite', e)
         throw new InviteAbortedError()
       } else {
         this.#l.log('ERROR: Unexpected error during invite send', e)

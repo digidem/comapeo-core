@@ -11,6 +11,7 @@ import {
 } from './errors.js'
 import pTimeout, { TimeoutError as pTimeoutError } from 'p-timeout'
 
+/** @import { KnownError } from './errors.js' */
 /** @import { MapShareExtension } from './generated/rpc.js' */
 /** @import {Attachment, BlobId} from "./types.js" */
 
@@ -38,6 +39,23 @@ export function keyToId(key) {
  * @returns {void}
  */
 export function noop() {}
+
+/**
+ * A promise that rejects once the signal aborts.
+ * Useful for racing a slow operation against cancellation.
+ * @param {AbortSignal} signal
+ * @returns {Promise<never>} Settles only by rejecting, with a KnownError.
+ */
+export function pAbort(signal) {
+  return new Promise((_resolve, reject) => {
+    if (signal.aborted) return reject(ensureKnownError(signal.reason))
+    signal.addEventListener(
+      'abort',
+      () => reject(ensureKnownError(signal.reason)),
+      { once: true }
+    )
+  })
+}
 
 /**
  * Return a function that itself returns whether a value is part of the set.
