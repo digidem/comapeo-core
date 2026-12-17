@@ -1,11 +1,11 @@
 import { execa, execaSync } from 'execa'
 import { randomBytes } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
-import fsPromises from 'node:fs/promises'
 import { pEvent } from 'p-event'
 import * as comapeoCloud from '@comapeo/cloud'
 import { fileURLToPath } from 'node:url'
 import { temporaryDirectory } from 'tempy'
+import { removeTempDir } from '../test/helpers/temp-dir.js'
 
 /** @typedef {ReturnType<typeof comapeoCloud.createServer>} CloudServer */
 /** @import { MapeoManager } from '../src/mapeo-manager.js' */
@@ -223,24 +223,15 @@ async function isHealthy(serverBaseUrl) {
  * @returns {Promise<{ serverBaseUrl: string, server: CloudServer }>}
  */
 export async function createLocalTestServer(t) {
-  const projectMigrationsFolder = new URL('./drizzle/project', comapeoCoreUrl)
-    .pathname
-  const clientMigrationsFolder = new URL('./drizzle/client', comapeoCoreUrl)
-    .pathname
+  const projectMigrationsFolder = fileURLToPath(
+    new URL('./drizzle/project', comapeoCoreUrl)
+  )
+  const clientMigrationsFolder = fileURLToPath(
+    new URL('./drizzle/client', comapeoCoreUrl)
+  )
 
   const dbFolder = temporaryDirectory()
   const coreStorage = temporaryDirectory()
-  const directories = [dbFolder, coreStorage]
-  async function closeDirs() {
-    await Promise.all(
-      directories.map((dir) =>
-        fsPromises.rm(dir, {
-          recursive: true,
-        })
-      )
-    )
-  }
-  t.after(closeDirs)
 
   const serverOptions = {
     rootKey: randomBytes(16),
@@ -252,8 +243,11 @@ export async function createLocalTestServer(t) {
     serverBearerToken: 'ignored',
   }
   const server = comapeoCloud.createServer(serverOptions)
+  t.after(async () => {
+    await server.close()
+    await Promise.all([dbFolder, coreStorage].map(removeTempDir))
+  })
   const serverBaseUrl = await server.listen()
-  t.after(() => server.close())
   return { server, serverBaseUrl }
 }
 
