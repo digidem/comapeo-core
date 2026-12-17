@@ -37,6 +37,8 @@ import { InvalidCoreOwnershipError, NotFoundError } from './errors.js'
 export class CoreOwnership extends TypedEmitter {
   #dataType
   #ownershipWriteDone
+  /** @type {Map<string, Promise<string>>} */
+  #ownerCache = new Map()
   /**
    *
    * @param {object} opts
@@ -73,14 +75,38 @@ export class CoreOwnership extends TypedEmitter {
       authWriterCore.once('ready', writeOwnership)
     }
 
-    dataType[kDataStore].on('coreOwnership', this.emit.bind(this, 'update'))
+    dataType[kDataStore].on('coreOwnership', (docIds) => {
+      // So the owner cache never disagrees with the index
+      this.#ownerCache.clear()
+      this.emit('update', docIds)
+    })
   }
 
   /**
    * @param {string} coreId
    * @returns {Promise<string>} deviceId of device that owns the core
    */
-  async getOwner(coreId) {
+  getOwner(coreId) {
+    // Cache the promise, not the value: getMany() starts every lookup before the first resolves
+    let owner = this.#ownerCache.get(coreId)
+    if (!owner) {
+      owner = this.#getOwner(coreId)
+      this.#ownerCache.set(coreId, owner)
+      // Drop failures so an owner whose record hasn't synced yet is looked up again
+      owner.catch(() => {
+        if (this.#ownerCache.get(coreId) === owner) {
+          this.#ownerCache.delete(coreId)
+        }
+      })
+    }
+    return owner
+  }
+
+  /**
+   * @param {string} coreId
+   * @returns {Promise<string>}
+   */
+  async #getOwner(coreId) {
     await this.#ownershipWriteDone
     const table = this.#dataType[kTable]
     const expressions = []
