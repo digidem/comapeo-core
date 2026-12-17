@@ -498,15 +498,19 @@ export class LocalPeers extends TypedEmitter {
   #l
   /** @type {Set<Protomux>} */
   #attached = new Set()
+  #getDeviceInfo
 
   /**
    *
    * @param {object} [opts]
    * @param {Logger} [opts.logger]
+   * @param {() => DeviceInfo | undefined} [opts.getDeviceInfo] Our device
+   * info, sent as the first message on every connection
    */
-  constructor({ logger } = {}) {
+  constructor({ logger, getDeviceInfo = () => undefined } = {}) {
     super()
     this.#l = Logger.create('localPeers', logger)
+    this.#getDeviceInfo = getDeviceInfo
   }
 
   get peers() {
@@ -696,6 +700,14 @@ export class LocalPeers extends TypedEmitter {
       messages,
       onopen: () => {
         peer.connect()
+        // Before any other message, so the peer knows our features by the
+        // time it has to decide whether to acknowledge one
+        const deviceInfo = this.#getDeviceInfo()
+        if (deviceInfo) {
+          peer.sendDeviceInfo(deviceInfo).catch((e) => {
+            this.#l.log('Error sending device info: %s', e.message)
+          })
+        }
         this.#emitPeers()
         done()
       },
