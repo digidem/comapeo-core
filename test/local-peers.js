@@ -247,6 +247,41 @@ test('Send device info', async () => {
   })
 })
 
+test('Device info is the first message on a connection', async () => {
+  /** @type {import('../src/generated/rpc.js').DeviceInfo} */
+  const deviceInfo = {
+    name: 'mapeo',
+    deviceType: 'mobile',
+    features: [DeviceInfo_RPCFeatures.ack],
+  }
+  const r1 = new LocalPeers({ getDeviceInfo: () => deviceInfo })
+  const r2 = new LocalPeers()
+
+  // An invite sent the moment the connection opens
+  const projectKey = testProjectKey()
+  r1.once('peers', (peers) => {
+    r1.sendInvite(peers[0].deviceId, {
+      inviteId: testInviteId(),
+      projectInviteId: projectKeyToProjectInviteId(projectKey),
+      projectName: 'Mapeo Project',
+      invitorName: 'device0',
+      sendStats: false,
+      leaveOnFail: false,
+      invitorWroteDeviceInfo: false,
+    }).catch(() => {})
+  })
+  const onInvite = once(r2, 'invite')
+
+  const destroy = replicate(r1, r2)
+  await onInvite
+  assert.equal(
+    r2.peers[0].name,
+    deviceInfo.name,
+    'device info arrived before the invite'
+  )
+  await destroy()
+})
+
 test('Send device info immediately', async () => {
   const r1 = new LocalPeers()
   const r2 = new LocalPeers()
