@@ -183,7 +183,7 @@
     "@mapeo/sqlite-indexer": "^1.0.2",
     "@sinclair/typebox": "^0.33.17",
     "@sindresorhus/merge-streams": "^4.0.0",
-    "b4a": "^1.9.0",
+    "b4a": "^1.9.1",
     "bcp-47": "^2.1.0",
     "bcp-47-normalize": "^2.3.0",
     "better-sqlite3": "^13.2.0",
