@@ -183,6 +183,22 @@ export class NamespaceSyncState {
   }
 }
 
+const STATUS_RANK = { stopped: 0, started: 1, starting: 2 }
+
+/**
+ * A peer's status for a namespace, from its status in each core: starting if
+ * any core is, else started if any is, and stopped only when none is
+ * replicating. Only exported for testing.
+ *
+ * @template {keyof typeof STATUS_RANK} T
+ * @param {T} a
+ * @param {T} b
+ * @returns {T}
+ */
+export function combineStatus(a, b) {
+  return STATUS_RANK[b] > STATUS_RANK[a] ? b : a
+}
+
 /**
  * @overload
  * @param {SyncState['localState']} accumulator
@@ -207,15 +223,8 @@ function mutatingAddPeerState(accumulator, currentValue) {
   accumulator.have += currentValue.have
   accumulator.want += currentValue.want
   accumulator.wanted += currentValue.wanted
-  if ('status' in accumulator && accumulator.status !== currentValue.status) {
-    if (currentValue.status === 'stopped') {
-      accumulator.status === 'stopped'
-    } else if (
-      currentValue.status === 'starting' &&
-      accumulator.status === 'started'
-    ) {
-      accumulator.status = 'starting'
-    }
+  if ('status' in accumulator) {
+    accumulator.status = combineStatus(accumulator.status, currentValue.status)
   }
   return accumulator
 }
