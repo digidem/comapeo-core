@@ -277,6 +277,9 @@ yes, update it.
   for initial sync) must subscribe to `update` — a peer can reach a fully-synced state
   and disconnect inside a single throttle window, which the throttled `state` event
   would never report.
+- **Data sync stops by itself after 5 minutes idle.** `$sync.start()` defaults to
+  `stopAfterIdleMs: 300_000`, measured by `Date.now()`. A test that advances a fake
+  clock further than that with sync on must pass `stopAfterIdleMs: false`.
 - **Multi-line union JSDoc typedefs don't parse.** `@typedef {\n A\n | B\n} Name` spanning multiple comment lines fails under the project's TypeScript (5.6) with cryptic `TS1005: '}' expected`. Write the whole union type expression on a **single line** (long lines are fine — Prettier doesn't wrap comments). For readable unions, define single-line variant typedefs (`/** @typedef {Base & { status: 'x' }} VariantX */`) and union their names on one line (see `JoinRequest` in `src/invite/invite-link-joiner.js`).
 - **`node:assert` is banned** by lint — always `node:assert/strict`.
 - **Tests must not touch the network.** Use `:memory:` SQLite, cores in a temporary

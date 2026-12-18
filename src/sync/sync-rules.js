@@ -1,3 +1,4 @@
+import { DATA_NAMESPACES } from '../constants.js'
 import { ExhaustivenessError } from '../errors.js'
 import { getOwn } from '../lib/get-own.js'
 
@@ -50,7 +51,8 @@ export function getSyncEnabledState({
 /**
  * Nothing left to sync with the connected peers: no local dataToSync, and
  * every peer has a remote state past "starting" in each namespace it is not
- * blocked in. Ignores want/wanted. Used by waitForSync and autostop.
+ * blocked in. Ignores want/wanted. Used by waitForSync and
+ * {@link getSyncEnabledState}.
  *
  * @param {State} state
  * @param {Iterable<Pick<PeerSyncController, 'peerId' | 'syncCapability'>>} peers
@@ -124,4 +126,46 @@ export function isPeerFinished(state, { peerId, syncCapability }, namespaces) {
     if (remoteState.want || remoteState.wanted) return false
   }
   return true
+}
+
+/**
+ * Changes whenever our data changes (created or received), a peer receives
+ * data, or a peer connects or disconnects. Data sync stops after this has not
+ * changed for `stopAfterIdleMs`. Leaves out what we want from a peer, so a
+ * peer that gains data but never sends it does not count.
+ *
+ * @param {State} state
+ * @returns {string}
+ */
+export function getDataSyncActivity(state) {
+  let activity = ''
+  for (const ns of DATA_NAMESPACES) {
+    const { localState, remoteStates } = state[ns]
+    activity += `${ns}:${localState.have} `
+    for (const peerId in remoteStates) {
+      activity += `${peerId}:${remoteStates[peerId].want} `
+    }
+  }
+  return activity
+}
+
+/**
+ * Changes whenever data moves between us and one peer, in either direction.
+ * Used to tell whether a peer that is replicating data with us has stalled.
+ *
+ * @param {State} state
+ * @param {string} peerId
+ * @returns {string}
+ */
+export function getPeerDataSyncActivity(state, peerId) {
+  let activity = ''
+  for (const ns of DATA_NAMESPACES) {
+    const remoteState = getOwn(state[ns].remoteStates, peerId)
+    if (!remoteState) continue
+    // `have` only goes up, so a block sent while another becomes wanted still
+    // shows as activity
+    const { have, want, wanted } = remoteState
+    activity += `${ns}:${have}/${want}/${wanted} `
+  }
+  return activity
 }
