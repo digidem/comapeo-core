@@ -14,6 +14,7 @@ import { once } from 'node:events'
 import pTimeout from 'p-timeout'
 import { EventEmitter } from 'node:events'
 import { createCore } from '../helpers/create-core.js'
+import { unreplicate } from '../../src/lib/hypercore-helpers.js'
 
 /**
  * @type {Array<{
@@ -335,6 +336,37 @@ test('CoreReplicationState', async (t) => {
       message
     )
   }
+})
+
+test('a peer whose channel closes while it is starting ends up stopped', async (t) => {
+  const localCore = await createCore(t)
+  await localCore.ready()
+  const crs = new CoreSyncState({
+    onUpdate: () => {},
+    peerSyncControllers: new Map(),
+    namespace: 'auth',
+    deviceId: '',
+    hasDownloadFilter: () => false,
+  })
+  crs.attachCore(localCore)
+  const remoteCore = await createCore(t, localCore.key)
+  const kp2 = NoiseSecretStream.keyPair(Buffer.allocUnsafe(32).fill(1))
+  const peerId = kp2.publicKey.toString('hex')
+
+  const peerRemoved = once(localCore, 'peer-remove')
+  /** @type {string | undefined} */ let statusWhenClosed
+  // Close the core's channel as soon as the peer is added, as sync does when
+  // it stops replicating a namespace
+  localCore.once('peer-add', (peer) => {
+    statusWhenClosed = crs.getState().remoteStates[peerId].status
+    unreplicate(localCore, peer.protomux)
+  })
+  const destroy = replicate(localCore, remoteCore, { kp2 })
+  t.after(destroy)
+  await peerRemoved
+  assert.equal(statusWhenClosed, 'starting', 'test setup')
+  await new Promise((res) => setTimeout(res, 200))
+  assert.equal(crs.getState().remoteStates[peerId].status, 'stopped')
 })
 
 test('bitCount32', () => {

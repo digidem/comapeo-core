@@ -64,6 +64,7 @@ src/
   member-api.js       Membership operations (invite, accept, block, role changes)
   invite/             Invite logic: invite-api, invite-links-api, invite-link-joiner, invite-link-rpc, invite-urls, state machine
   discovery/          local-discovery.js (LAN) and remote-discovery.js (internet/hyperdht)
+  sync/               SyncApi (project.$sync), per-peer controllers, sync state; pure decision rules in sync-rules.js
   core-manager/       CoreManager — hypercore namespaces, indexer, file pool, bitfield RLE
   datastore/          DataStore — read cores for indexing + write/read docs in a namespace
   datatype/           DataType — CRUD + query over one data type (uses DataStore + SQLite)

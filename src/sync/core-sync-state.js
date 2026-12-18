@@ -271,6 +271,8 @@ export class CoreSyncState {
     peerState.status = 'starting'
 
     this.#core?.update({ wait: true }).then(() => {
+      // The peer may have been removed while this was pending
+      if (!this.#core?.peers.includes(peer)) return
       peerState.status = 'started'
       this.#update()
     })
