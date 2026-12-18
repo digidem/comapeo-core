@@ -1,4 +1,5 @@
 import { once } from 'node:events'
+import net from 'node:net'
 import { Transform } from 'node:stream'
 import WebSocket, { WebSocketServer } from 'ws'
 import { kProjectReplicate } from '../src/mapeo-project.js'
@@ -108,6 +109,54 @@ export function connectProjectsControllably(projectA, projectB, opts = {}) {
             })
         )
       )
+    },
+  }
+}
+
+/**
+ * A local TCP relay to the port a manager is listening on, so that a
+ * connection between two managers can be held and released. Pass its `port`
+ * to the other manager's `connectLocalPeer()`.
+ *
+ * @param {number} targetPort
+ */
+export async function createTcpRelay(targetPort) {
+  /** @type {Set<ReturnType<typeof makeGate>>} */
+  const gates = new Set()
+  /** @type {Set<net.Socket>} */
+  const sockets = new Set()
+  const relay = net.createServer((client) => {
+    const upstream = net.connect(targetPort, '127.0.0.1')
+    const gateToTarget = makeGate()
+    const gateFromTarget = makeGate()
+    gates.add(gateToTarget).add(gateFromTarget)
+    sockets.add(client).add(upstream)
+    for (const stream of [client, upstream, gateToTarget, gateFromTarget]) {
+      stream.on('error', () => {})
+    }
+    client.pipe(gateToTarget).pipe(upstream)
+    upstream.pipe(gateFromTarget).pipe(client)
+    client.once('close', () => upstream.destroy())
+    upstream.once('close', () => client.destroy())
+  })
+  relay.listen(0, '127.0.0.1')
+  await once(relay, 'listening')
+  const { port } = /** @type {import('node:net').AddressInfo} */ (
+    relay.address()
+  )
+
+  return {
+    port,
+    /** Hold all bytes in both directions until {@link resume}. */
+    pause() {
+      for (const gate of gates) gate.pauseFlow()
+    },
+    resume() {
+      for (const gate of gates) gate.resumeFlow()
+    },
+    async destroy() {
+      for (const socket of sockets) socket.destroy()
+      await new Promise((res) => relay.close(() => res(undefined)))
     },
   }
 }

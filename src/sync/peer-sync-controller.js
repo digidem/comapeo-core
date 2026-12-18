@@ -30,7 +30,7 @@ export class PeerSyncController {
   /** @type {Record<Namespace, SyncCapability>} */
   #syncCapability = createNamespaceMap('unknown')
   /** @type {SyncEnabledState} */
-  #syncEnabledState = 'none'
+  #syncEnabledState = 'presync'
   /** @type {Record<Namespace, import('./core-sync-state.js').LocalCoreState | null>} */
   #prevLocalState = createNamespaceMap(null)
   /** @type {SyncStatus} */
@@ -225,8 +225,6 @@ export class PeerSyncController {
   /**
    * Enable and disable the appropriate namespaces.
    *
-   * If replicating no namespace groups, all namespaces are disabled.
-   *
    * If only replicating the initial namespace groups, only the initial
    * namespaces are replicated, assuming the capability permits.
    *
@@ -235,29 +233,9 @@ export class PeerSyncController {
    * again, capabilities are checked.
    */
   #updateEnabledNamespaces() {
-    /** @type {boolean} */ let isAnySyncEnabled
-    /** @type {boolean} */ let isDataSyncEnabled
-    switch (this.#syncEnabledState) {
-      case 'none':
-        isAnySyncEnabled = isDataSyncEnabled = false
-        break
-      case 'presync':
-        isAnySyncEnabled = true
-        isDataSyncEnabled = false
-        break
-      case 'all':
-        isAnySyncEnabled = isDataSyncEnabled = true
-        break
-      default:
-        throw new ExhaustivenessError({ value: this.#syncEnabledState })
-    }
+    const isDataSyncEnabled = this.#syncEnabledState === 'all'
 
     for (const ns of NAMESPACES) {
-      if (!isAnySyncEnabled) {
-        this.#disableNamespace(ns)
-        continue
-      }
-
       const cap = this.#syncCapability[ns]
       if (cap === 'blocked') {
         this.#disableNamespace(ns)

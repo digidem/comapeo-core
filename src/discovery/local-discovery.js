@@ -3,9 +3,8 @@ import net from 'node:net'
 import { randomBytes } from 'node:crypto'
 import NoiseSecretStream from '@hyperswarm/secret-stream'
 import { once } from 'node:events'
-import { noop, timeoutPromise } from '../utils.js'
+import { noop } from '../utils.js'
 import { isPrivate } from 'bogon'
-import StartStopStateMachine from 'start-stop-state-machine'
 import { keyToPublicId } from '@comapeo/crypto'
 import { Logger } from '../logger.js'
 import { ensureKnownError, getErrorCode } from '../errors.js'
@@ -40,7 +39,9 @@ export class LocalDiscovery extends TypedEmitter {
   #server
   /** @type {Map<string, AuthedNetNoiseStream>} */
   #noiseConnections = new Map()
-  #sm
+  // close() during a pending listen() cancels it silently, so they are queued
+  /** @type {Promise<unknown>} */
+  #lifecycle = Promise.resolve()
   #log
   /** @type {(e: Error) => void} */
   #handleSocketError
@@ -56,10 +57,6 @@ export class LocalDiscovery extends TypedEmitter {
     super()
     this.#l = Logger.create('LocalDiscovery', logger)
     this.#log = this.#l.log.bind(this.#l)
-    this.#sm = new StartStopStateMachine({
-      start: this.#start.bind(this),
-      stop: this.#stop.bind(this),
-    })
     this.#handleSocketError = (e) => {
       this.#log('socket error', e.message)
     }
@@ -73,15 +70,49 @@ export class LocalDiscovery extends TypedEmitter {
     })
   }
 
-  /** @returns {Promise<{ name: string, port: number }>} */
-  async start() {
-    await this.#sm.start()
-    const port = this.#port
-    return { name: this.#name, port }
+  /**
+   * Listen for connections, on the port used last time if it is still free.
+   * Does nothing if already listening.
+   *
+   * @returns {Promise<{ name: string, port: number }>}
+   */
+  startListening() {
+    return this.#queue(async () => {
+      if (!this.#server.listening) await this.#listen()
+      return { name: this.#name, port: this.#port }
+    })
+  }
+
+  /**
+   * Stop listening and free the port. Open connections are left open.
+   *
+   * @returns {Promise<void>}
+   */
+  stopListening() {
+    return this.#queue(async () => {
+      // The port is free once close() returns: 'close' waits for connections
+      if (this.#server.listening) this.#server.close()
+    })
+  }
+
+  /** Open connections, incoming and outgoing */
+  get connections() {
+    return this.#noiseConnections.values()
+  }
+
+  /**
+   * @template T
+   * @param {() => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
+  #queue(fn) {
+    const result = this.#lifecycle.then(fn)
+    this.#lifecycle = result.catch(noop)
+    return result
   }
 
   /** @returns {Promise<void>} */
-  async #start() {
+  async #listen() {
     // Let OS choose port, listen on ip4, all interfaces
     const onListening = once(this.#server, 'listening')
 
@@ -92,7 +123,7 @@ export class LocalDiscovery extends TypedEmitter {
       if (this.#port === 0) throw ensureKnownError(e)
       // Account for errors from re-binding the port failing
       this.#port = 0
-      return this.#start()
+      return this.#listen()
     }
     const addr = getAddress(this.#server)
     this.#port = addr.port
@@ -250,9 +281,7 @@ export class LocalDiscovery extends TypedEmitter {
       }
     }
 
-    // Bail if the server has already stopped by this point. This should be
-    // rare but can happen during connection swaps if the new connection is
-    // "promoted" after the server's doors have already been closed.
+    // A connection that finishes its handshake after stopListening() is refused
     if (!this.#server.listening) {
       this.#log('server stopped, destroying connection %h', remotePublicKey)
       conn.destroy()
@@ -274,50 +303,6 @@ export class LocalDiscovery extends TypedEmitter {
     // No 'error' listeners attached to `conn` at this point, it's up to the
     // consumer to attach an 'error' listener to avoid uncaught errors.
     this.emit('connection', authedConn)
-  }
-
-  /**
-   * Close all servers and stop multicast advertising and browsing. Will wait
-   * for open sockets to close unless opts.force=true in which case open sockets
-   * are force-closed after opts.timeout milliseconds
-   *
-   * @param {object} [opts]
-   * @param {boolean} [opts.force=false] Force-close open sockets after timeout milliseconds
-   * @param {number} [opts.timeout=0] Optional timeout when calling stop() with force=true
-   * @returns {Promise<void>}
-   */
-  async stop(opts) {
-    return this.#sm.stop(opts)
-  }
-
-  /**
-   * @type {LocalDiscovery['stop']}
-   */
-  async #stop({ force = false, timeout = 0 } = {}) {
-    this.#log('stopping')
-    const port = this.#port
-    this.#server.close()
-    const closePromise = once(this.#server, 'close')
-
-    const forceClose = () => {
-      for (const socket of this.#noiseConnections.values()) {
-        socket.destroy()
-      }
-      return timeoutPromise(closePromise, { milliseconds: 500 })
-    }
-
-    if (!force) {
-      await closePromise
-    } else if (timeout === 0) {
-      // If timeout is 0, we force-close immediately
-      await forceClose()
-    } else {
-      await timeoutPromise(closePromise, {
-        milliseconds: timeout,
-        fallback: forceClose,
-      })
-    }
-    this.#log(`stopped for ${port}`)
   }
 }
 

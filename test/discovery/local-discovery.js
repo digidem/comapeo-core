@@ -6,6 +6,8 @@ import { every } from 'iterpal'
 import { KeyManager } from '@comapeo/crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import pDefer from 'p-defer'
+import { once } from 'node:events'
+import { isListening } from '../helpers/is-listening.js'
 import { keyToPublicId } from '@comapeo/crypto'
 import {
   ERR_DUPLICATE,
@@ -42,13 +44,13 @@ test('peer discovery - discovery and sharing of data', async (t) => {
 
   t.after(() =>
     Promise.all([
-      localDiscovery1.stop({ force: true }),
-      localDiscovery2.stop({ force: true }),
+      stopDiscovery(localDiscovery1),
+      stopDiscovery(localDiscovery2),
     ])
   )
   const [server1, server2] = await Promise.all([
-    localDiscovery1.start(),
-    localDiscovery2.start(),
+    localDiscovery1.startListening(),
+    localDiscovery2.startListening(),
   ])
 
   localDiscovery1.connectPeer({ address: '127.0.0.1', ...server2 })
@@ -64,7 +66,7 @@ test('deduplicate incoming connections', async () => {
   const localKp = new KeyManager(randomBytes(16)).getIdentityKeypair()
   const remoteKp = new KeyManager(randomBytes(16)).getIdentityKeypair()
   const discovery = new LocalDiscovery({ identityKeypair: localKp })
-  const { port } = await discovery.start()
+  const { port } = await discovery.startListening()
 
   discovery.on('connection', (conn) => {
     conn.on('error', handleConnectionError)
@@ -87,7 +89,7 @@ test('deduplicate incoming connections', async () => {
     localConnections.values().next().value.handshakeHash,
     remoteConnections.values().next().value.handshakeHash
   )
-  await discovery.stop({ force: true })
+  await stopDiscovery(discovery)
 })
 
 test(`peer discovery of 30 peers with random connection times`, async (t) => {
@@ -97,6 +99,158 @@ test(`peer discovery of 30 peers with random connection times`, async (t) => {
 test(`peer discovery of 30 peers connected at the same time`, async (t) => {
   await testMultiple(t, { period: 0, nPeers: 30 })
 })
+
+test('stopListening() frees the port at once, and startListening() listens on it again', async (t) => {
+  const discovery = await startDiscovery(t)
+  const { name, port } = await discovery.startListening()
+
+  await discovery.stopListening()
+  assert(!(await isListening(port)))
+
+  assert.deepEqual(await discovery.startListening(), { name, port })
+  const connected = once(discovery, 'connection')
+  const conn = await noiseConnect(port, '127.0.0.1', randomKeypair())
+  conn.on('error', handleConnectionError)
+  const [incoming] = await connected
+  incoming.on('error', handleConnectionError)
+  conn.destroy()
+})
+
+test('open connections survive stopListening() and startListening()', async (t) => {
+  const discovery1 = await startDiscovery(t)
+  const discovery2 = await startDiscovery(t)
+  const server2 = await discovery2.startListening()
+
+  const conns = Promise.all([
+    once(discovery1, 'connection'),
+    once(discovery2, 'connection'),
+  ])
+  discovery1.connectPeer({ address: '127.0.0.1', ...server2 })
+  const [[outgoing], [incoming]] = await conns
+  outgoing.on('error', handleConnectionError)
+  incoming.on('error', handleConnectionError)
+
+  await discovery2.stopListening()
+  assert(!(await isListening(server2.port)))
+  assert.deepEqual([...discovery2.connections], [incoming])
+  await assertDataFlows(outgoing, incoming, 'while not listening')
+
+  await discovery2.startListening()
+  await assertDataFlows(incoming, outgoing, 'after listening again')
+  assert(!incoming.destroyed && !outgoing.destroyed)
+})
+
+test('a connection still handshaking when stopListening() is called is refused', async (t) => {
+  const discovery = await startDiscovery(t)
+  const { port } = await discovery.startListening()
+  let connections = 0
+  discovery.on('connection', () => connections++)
+
+  const socket = net.connect(port, '127.0.0.1')
+  await once(socket, 'connect')
+  // Time for the listener to accept the socket
+  await delay(50)
+  await discovery.stopListening()
+  const remote = new NoiseSecretStream(true, socket, {
+    keyPair: randomKeypair(),
+  })
+  remote.on('error', handleConnectionError)
+  // Not once(), which rejects when the refusal arrives as an ECONNRESET
+  await new Promise((res) => remote.once('close', () => res(undefined)))
+  assert.equal(connections, 0)
+})
+
+test('startListening() falls back to a random port if the old one was taken', async (t) => {
+  const discovery = await startDiscovery(t)
+  const { name, port } = await discovery.startListening()
+
+  await discovery.stopListening()
+  const blocker = net.createServer()
+  blocker.listen(port, '0.0.0.0')
+  await once(blocker, 'listening')
+  t.after(() => blocker.close())
+
+  const restarted = await discovery.startListening()
+  assert.equal(restarted.name, name)
+  assert.notEqual(restarted.port, port)
+  assert(await isListening(restarted.port))
+  assert.deepEqual(await discovery.startListening(), restarted)
+})
+
+test('startListening() and stopListening() can be repeated, and the last call wins', async (t) => {
+  const discovery = await startDiscovery(t)
+  const started = await discovery.startListening()
+
+  await Promise.all([discovery.stopListening(), discovery.stopListening()])
+  await discovery.stopListening()
+  assert(!(await isListening(started.port)))
+
+  assert.deepEqual(
+    await Promise.all([discovery.startListening(), discovery.startListening()]),
+    [started, started]
+  )
+  assert(await isListening(started.port))
+
+  await Promise.all([
+    discovery.stopListening(),
+    discovery.startListening(),
+    discovery.stopListening(),
+  ])
+  assert(!(await isListening(started.port)))
+
+  await Promise.all([discovery.startListening(), discovery.stopListening()])
+  await discovery.startListening()
+  assert(await isListening(started.port))
+})
+
+test('stopListening() while starting stops once started', async (t) => {
+  const discovery = new LocalDiscovery({ identityKeypair: randomKeypair() })
+  t.after(() => stopDiscovery(discovery))
+  const starting = discovery.startListening()
+  await discovery.stopListening()
+  const { port } = await starting
+  assert(!(await isListening(port)))
+})
+
+test('stopListening() does nothing when not listening', async () => {
+  const discovery = new LocalDiscovery({ identityKeypair: randomKeypair() })
+  await discovery.stopListening()
+  const { port } = await discovery.startListening()
+  assert(await isListening(port))
+  await discovery.stopListening()
+})
+
+/**
+ * @param {import('node:test').TestContext} t
+ */
+async function startDiscovery(t) {
+  const discovery = new LocalDiscovery({ identityKeypair: randomKeypair() })
+  t.after(() => stopDiscovery(discovery))
+  await discovery.startListening()
+  return discovery
+}
+
+/** @param {LocalDiscovery} discovery */
+async function stopDiscovery(discovery) {
+  await discovery.stopListening()
+  for (const conn of discovery.connections) conn.destroy()
+}
+
+function randomKeypair() {
+  return new KeyManager(randomBytes(16)).getIdentityKeypair()
+}
+
+/**
+ * @param {OpenedNoiseStream} from
+ * @param {OpenedNoiseStream} to
+ * @param {string} message
+ */
+async function assertDataFlows(from, to, message) {
+  const received = once(to, 'data')
+  from.write(message)
+  const [data] = await received
+  assert.equal(data.toString(), message)
+}
 
 /**
  * @param {number} port
@@ -150,8 +304,8 @@ async function testMultiple(t, { period, nPeers = 20 }) {
 
   const servers = await Promise.all(
     peers.map(async (peer) => {
-      const result = await peer.start()
-      t.after(() => peer.stop({ force: true }))
+      const result = await peer.startListening()
+      t.after(() => stopDiscovery(peer))
       return result
     })
   )

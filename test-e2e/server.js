@@ -450,6 +450,8 @@ test(
       waitForNoPeersToBeConnected(managerA),
       waitForNoPeersToBeConnected(managerB),
     ])
+    // Disconnecting closed every connection, so servers are refused too
+    await Promise.all(managers.map((m) => m.allowConnections()))
     managerAProject.$sync.start()
     const observation = await managerAProject.observation.create(
       valueOf(generate('observation')[0])
@@ -727,17 +729,172 @@ test('stopping sync disconnects a server on a dead link 30 s after the last prog
   )
 })
 
-test('servers are not connected to while backgrounded', async (t) => {
-  const { manager, project, websockets } = await createRelayedManagerWithServer(
-    t
-  )
+test('servers are not connected to while connections are closed, and are once they are allowed if data sync is on', async (t) => {
+  const { manager, project, serverDeviceId, websockets } =
+    await createRelayedManagerWithServer(t)
 
-  manager.onBackgrounded()
+  await manager.closeConnections()
   project.$sync.connectServers()
   project.$sync.start()
   await delay(500)
   assert.equal(websockets.length, 0, 'no connection was made to the server')
-  project.$sync.stop()
+
+  await manager.allowConnections()
+  await waitForServerSyncState(project, serverDeviceId, () => true)
+  assert.equal(websockets.length, 1, 'connected once connections are allowed')
+})
+
+test('a project opened while connections are closed does not connect to servers', async (t) => {
+  const { manager, project, projectId, websockets } =
+    await createRelayedManagerWithServer(t)
+
+  await project.close()
+  await manager.closeConnections()
+  const reopened = await manager.getProject(projectId)
+  reopened.$sync.connectServers()
+  reopened.$sync.start()
+  await delay(500)
+  assert.equal(websockets.length, 0, 'no connection was made to the server')
+})
+
+test('a project created while connections are closed does not connect to servers', async (t) => {
+  let websocketCount = 0
+  const manager = createManager('seed', t, {
+    makeWebsocket(url) {
+      websocketCount++
+      return new WebSocket(url)
+    },
+  })
+  await manager.setDeviceInfo({ name: 'manager', deviceType: 'mobile' })
+  const { serverBaseUrl } = await createLocalTestServer(t)
+
+  await manager.closeConnections()
+  const project = await manager.getProject(
+    await manager.createProject({ name: 'foo' })
+  )
+  await project.$member.addServerPeer(serverBaseUrl, {
+    dangerouslyAllowInsecureConnections: true,
+  })
+  websocketCount = 0
+
+  project.$sync.start()
+  await delay(500)
+  assert.equal(websocketCount, 0, 'no connection was made to the server')
+})
+
+test('a project created while connections are being allowed again connects to servers', async (t) => {
+  let websocketCount = 0
+  const manager = createManager('seed', t, {
+    makeWebsocket(url) {
+      websocketCount++
+      return new WebSocket(url)
+    },
+  })
+  await manager.setDeviceInfo({ name: 'manager', deviceType: 'mobile' })
+  const { serverBaseUrl } = await createLocalTestServer(t)
+
+  await manager.closeConnections()
+  const creating = manager.createProject({ name: 'foo' })
+  await manager.allowConnections()
+  const project = await manager.getProject(await creating)
+  await project.$member.addServerPeer(serverBaseUrl, {
+    dangerouslyAllowInsecureConnections: true,
+  })
+  websocketCount = 0
+
+  project.$sync.start()
+  await waitFor(() => websocketCount === 1, {
+    message: 'a connection to the server',
+  })
+})
+
+test('closeConnections() finishes uploading to a server, then disconnects, and allowConnections() connects again', async (t) => {
+  const context = await createRelayedManagerWithServer(t)
+  const { manager, project, serverDeviceId, relay, websockets } = context
+  await seedProjectBlobs(project, t, { photoCount: 20, audioCount: 0 })
+  const seen = trackServerSyncState(project, serverDeviceId)
+  await startSyncAndHoldMidUpload(context)
+
+  const closed = manager.closeConnections()
+  await delay(200)
+  assert(
+    isServerConnected(project, serverDeviceId),
+    'still connected while the server is downloading'
+  )
+  relay.resume()
+
+  await closed
+  assert.equal(websockets[0].readyState, WebSocket.CLOSED)
+  await waitForServerGone(context)
+  assert.equal(
+    seen.last?.data.want,
+    0,
+    'server had everything before we disconnected'
+  )
+  assert.equal(
+    project.$sync.getState().data.status,
+    'syncing',
+    'data sync is still on'
+  )
+
+  await manager.allowConnections()
+  await waitFor(() => isServerConnected(project, serverDeviceId), {
+    message: 'the server to connect again',
+  })
+  assert.equal(websockets.length, 2, 'connected to the server again')
+})
+
+test('closeConnections() with graceMs disconnects a server that has not finished when the time is up', async (t) => {
+  const context = await createRelayedManagerWithServer(t)
+  const { manager, project, serverDeviceId, websockets } = context
+  await seedProjectBlobs(project, t, { photoCount: 20, audioCount: 0 })
+  const seen = trackServerSyncState(project, serverDeviceId)
+  await startSyncAndHoldMidUpload(context)
+
+  await manager.closeConnections({ graceMs: 100 })
+  assert.equal(websockets[0].readyState, WebSocket.CLOSED)
+  assert(
+    seen.last && seen.last.data.want > 0,
+    'server still wanted blocks when we disconnected'
+  )
+})
+
+test('closeConnections() straight after a server has presynced still uploads data to it', async (t) => {
+  const context = await createRelayedManagerWithServer(t)
+  const { manager, project, serverDeviceId } = context
+  await seedProjectBlobs(project, t, { photoCount: 5, audioCount: 0 })
+  const seen = trackServerSyncState(project, serverDeviceId)
+
+  project.$sync.start()
+  await waitForServerSyncState(
+    project,
+    serverDeviceId,
+    ({ initial, data }) =>
+      initial.isSyncEnabled &&
+      initial.want + initial.wanted === 0 &&
+      !data.isSyncEnabled
+  )
+  await manager.closeConnections()
+
+  assert(seen.hasOpenedData, 'data sync with the server opened')
+  assert.equal(
+    seen.last?.data.want,
+    0,
+    'server had everything before we disconnected'
+  )
+})
+
+test('closing a project settles a closeConnections() that is waiting for its server', async (t) => {
+  const context = await createRelayedManagerWithServer(t)
+  const { manager, project, websockets } = context
+  await seedProjectBlobs(project, t, { photoCount: 20, audioCount: 0 })
+  await startSyncAndHoldMidUpload(context)
+
+  let isSettled = false
+  manager.closeConnections().then(() => (isSettled = true))
+  await project.close()
+  await waitFor(() => isSettled, { message: 'closeConnections() to resolve' })
+  assert.equal(websockets[0].readyState, WebSocket.CLOSED)
 })
 
 test('connectServers() syncs config with the server, then disconnects by itself', async (t) => {
@@ -917,6 +1074,18 @@ test('connecting again while a server connection is closing keeps track of the n
   project.$sync.stop()
   await waitFor(() => websockets[1].readyState === WebSocket.CLOSED, {
     message: 'stop() to close the new connection',
+  })
+})
+
+test('closing a project closes its server connections', async (t) => {
+  const { project, serverDeviceId, websockets } =
+    await createRelayedManagerWithServer(t)
+  project.$sync.start()
+  await waitForServerSyncState(project, serverDeviceId, () => true)
+
+  await project.close()
+  await waitFor(() => websockets[0].readyState === WebSocket.CLOSED, {
+    message: 'the server connection to close',
   })
 })
 
