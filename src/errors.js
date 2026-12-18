@@ -286,12 +286,6 @@ export const InvalidIconPixelDensityError = createErrorClass({
   status: 400,
 })
 
-export const FailedToGetStyleError = createErrorClass({
-  code: 'FAILED_TO_GET_STYLE_ERROR',
-  message: 'Failed to get style from {href}',
-  status: 500,
-})
-
 export const UnknownSchemaError = createErrorClass({
   code: 'UNKNOWN_SCHEMA_ERROR',
   message: 'IndexWriter doesn\'t know a schema named "{schemaName}"',

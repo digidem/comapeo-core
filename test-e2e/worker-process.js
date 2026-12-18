@@ -21,9 +21,6 @@ const mapeoManagerConstructorOptionsType = Type.Partial(
     projectMigrationsFolder: Type.String(),
     clientMigrationsFolder: Type.String(),
     defaultConfigPath: Type.String(),
-    customMapPath: Type.String(),
-    fallbackMapPath: Type.String(),
-    defaultOnlineStyleUrl: Type.String(),
   })
 )
 
