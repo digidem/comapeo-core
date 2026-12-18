@@ -1,8 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { NAMESPACES, PRESYNC_NAMESPACES } from '../../src/constants.js'
+import {
+  DATA_NAMESPACES,
+  NAMESPACES,
+  PRESYNC_NAMESPACES,
+} from '../../src/constants.js'
 import {
   getSyncEnabledState,
+  isPeerFinished,
   isSynced,
   isSyncedWithPeer,
 } from '../../src/sync/sync-rules.js'
@@ -187,4 +192,41 @@ test('isSynced ignores remote states of peers it was not given', () => {
   const state = createState({ a: started, b: starting })
   assert.equal(isSynced(state, [peerA], NAMESPACES), true)
   assert.equal(isSyncedWithPeer(state, { peerId: 'b' }, NAMESPACES), false)
+})
+
+test('isPeerFinished when nothing can move in the given namespaces', () => {
+  /** @type {Array<[Partial<PeerNamespaceState> | null, boolean]>} */
+  const table = [
+    [null, true],
+    [{ status: 'stopped', want: 1, wanted: 1 }, true],
+    [{ status: 'starting' }, false],
+    [{ status: 'started' }, true],
+    [{ status: 'started', want: 1 }, false],
+    [{ status: 'started', wanted: 1 }, false],
+  ]
+  for (const [blobState, expected] of table) {
+    const state = createState({ a: started })
+    if (blobState) {
+      state.blob.remoteStates.a = { ...started, ...blobState }
+    } else {
+      delete state.blob.remoteStates.a
+    }
+    const message = JSON.stringify(blobState)
+    assert.equal(
+      isPeerFinished(state, peerA, DATA_NAMESPACES),
+      expected,
+      message
+    )
+  }
+})
+
+test('isPeerFinished skips blocked namespaces and those it was not given', () => {
+  const state = createState({ a: started })
+  state.blob.remoteStates.a = { ...started, want: 1 }
+  state.config.remoteStates.a = starting
+  assert.equal(isPeerFinished(state, peerA, DATA_NAMESPACES), false)
+  assert.equal(isPeerFinished(state, peerA, ['data']), true)
+  const blockedPeer = createPeer('a', { blob: 'blocked' })
+  assert.equal(isPeerFinished(state, blockedPeer, DATA_NAMESPACES), true)
+  assert.equal(isPeerFinished(state, blockedPeer, NAMESPACES), false)
 })
