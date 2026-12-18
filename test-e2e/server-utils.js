@@ -1,5 +1,4 @@
 import { execa, execaSync } from 'execa'
-import createFastify from 'fastify'
 import { randomBytes } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import fsPromises from 'node:fs/promises'
@@ -8,7 +7,7 @@ import * as comapeoCloud from '@comapeo/cloud'
 import { fileURLToPath } from 'node:url'
 import { temporaryDirectory } from 'tempy'
 
-/** @import { FastifyInstance } from 'fastify' */
+/** @typedef {ReturnType<typeof comapeoCloud.createServer>} CloudServer */
 /** @import { MapeoManager } from '../src/mapeo-manager.js' */
 /** @import { MapeoProject } from '../src/mapeo-project.js' */
 /** @import { MemberInfo } from '../src/member-api.js' */
@@ -20,8 +19,7 @@ const CI_FLY_APP_PREFIX = process.env.FLY_APP_PREFIX
 const FLY_APP_PREFIX = CI_FLY_APP_PREFIX ?? 'comapeo-cloud-test-local-'
 // The image self-hosters deploy, so remote tests run against the latest release
 const REMOTE_SERVER_IMAGE =
-  process.env.REMOTE_SERVER_IMAGE ??
-  'docker.io/communityfirst/comapeo-cloud:latest'
+  process.env.REMOTE_SERVER_IMAGE ?? 'ghcr.io/digidem/comapeo-cloud:latest'
 const FLY_CONFIG_PATH = fileURLToPath(
   new URL('./fixtures/fly.toml', import.meta.url)
 )
@@ -137,6 +135,8 @@ async function createRemoteTestServer(t) {
           'SERVER_NAME=test server',
           '-e',
           'DEBUG=mapeo:*',
+          '-e',
+          'TELEMETRY=false',
         ],
         4 * 60_000
       )
@@ -185,6 +185,8 @@ async function createDockerTestServer(t, image) {
     'SERVER_BEARER_TOKEN=ignored',
     '--env',
     'SERVER_NAME=test server',
+    '--env',
+    'TELEMETRY=false',
     image,
   ])
 
@@ -218,7 +220,7 @@ async function isHealthy(serverBaseUrl) {
 
 /**
  * @param {import('node:test').TestContext} t
- * @returns {Promise<{ serverBaseUrl: string, server: FastifyInstance }>}
+ * @returns {Promise<{ serverBaseUrl: string, server: CloudServer }>}
  */
 export async function createLocalTestServer(t) {
   const projectMigrationsFolder = new URL('./drizzle/project', comapeoCoreUrl)
@@ -249,13 +251,7 @@ export async function createLocalTestServer(t) {
     serverName: 'test server',
     serverBearerToken: 'ignored',
   }
-  // From 1.0, @comapeo/cloud runs on Fastify 5 and creates its own instance.
-  // Drop the fallback once the devDependency is on 1.0 or later.
-  /** @type {any} */
-  const cloud = comapeoCloud
-  const server = cloud.createServer
-    ? cloud.createServer(serverOptions)
-    : createFastify().register(cloud.default, serverOptions)
+  const server = comapeoCloud.createServer(serverOptions)
   const serverBaseUrl = await server.listen()
   t.after(() => server.close())
   return { server, serverBaseUrl }

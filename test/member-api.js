@@ -1,12 +1,19 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { KeyManager } from '@comapeo/crypto'
 
-import { MemberApi } from '../src/member-api.js'
+import {
+  MemberApi,
+  kHandleRedeemInviteOverInternet,
+} from '../src/member-api.js'
 import { LocalPeers } from '../src/local-peers.js'
-import { MEMBER_ROLE_ID, ROLES } from '../src/roles.js'
-import { DeviceInfo_DeviceType } from '../src/generated/rpc.js'
+import { MEMBER_ROLE_ID, BLOCKED_ROLE_ID, ROLES } from '../src/roles.js'
+import {
+  DeviceInfo_DeviceType,
+  InviteResponse_Decision,
+} from '../src/generated/rpc.js'
 import {
   makeInviteURL,
   parseInviteURL,
@@ -15,11 +22,17 @@ import {
 import { MockInviteLinkRPC } from './helpers/invite-link-rpc.js'
 /** @import { InviteLinkParams } from '../src/invite/invite-urls.js' */
 import {
+  NotFoundError,
   InvalidInviteURLKeyParameterError,
   InvalidInviteURLRoleError,
+  InvalidInviteURLVersion,
   MissingInviteURLParameter,
+  ensureKnownError,
+  InviteCancelledByJoinerError,
 } from '../src/errors.js'
 import { CrockfordBase32 } from 'crockford-base32'
+import pDefer from 'p-defer'
+import { pEvent } from 'p-event'
 
 /** @import { ProjectJoinDetails } from '../src/generated/rpc.js' */
 /** @import WebSocket from 'ws' */
@@ -56,7 +69,7 @@ test('parseInviteURL throws on non-32-byte invite id', () => {
   const shortKey = CrockfordBase32.encode(randomBytes(16))
   const url = `https://i.comapeo.app/invite/#i=${shortKey}&d=${CrockfordBase32.encode(
     randomBytes(32)
-  )}&n=test&p=test&e=${Math.floor(Date.now() / 1000)}&r=m`
+  )}&n=test&p=test&e=${Math.floor(Date.now() / 1000)}&r=m&v=${URL_VERSION}`
 
   assert.throws(
     () => parseInviteURL(url),
@@ -72,7 +85,9 @@ test('parseInviteURL throws on non-32-byte swarm public key', () => {
   const shortKey = CrockfordBase32.encode(randomBytes(16))
   const url = `https://i.comapeo.app/invite/#i=${CrockfordBase32.encode(
     randomBytes(32)
-  )}&d=${shortKey}&n=test&p=test&e=${Math.floor(Date.now() / 1000)}&r=m`
+  )}&d=${shortKey}&n=test&p=test&e=${Math.floor(
+    Date.now() / 1000
+  )}&r=m&v=${URL_VERSION}`
 
   assert.throws(
     () => parseInviteURL(url),
@@ -88,12 +103,13 @@ test('parseInviteURL throws on missing role param', () => {
     randomBytes(32)
   )}&d=${CrockfordBase32.encode(randomBytes(32))}&n=test&p=test&e=${Math.floor(
     Date.now() / 1000
-  )}`
+  )}&v=${URL_VERSION}`
 
   assert.throws(
     () => parseInviteURL(url),
     {
       code: MissingInviteURLParameter.code,
+      message: /missing the r parameter/,
     },
     'should throw MissingInviteURLParameter when r is missing'
   )
@@ -104,7 +120,7 @@ test('parseInviteURL throws on invalid role value', () => {
     randomBytes(32)
   )}&d=${CrockfordBase32.encode(randomBytes(32))}&n=test&p=test&e=${Math.floor(
     Date.now() / 1000
-  )}&r=x`
+  )}&r=x&v=${URL_VERSION}`
 
   assert.throws(
     () => parseInviteURL(url),
@@ -113,6 +129,57 @@ test('parseInviteURL throws on invalid role value', () => {
     },
     'should throw InvalidInviteURLRoleError for unknown role value'
   )
+})
+
+test('parseInviteURL throws on missing version param', () => {
+  const url = `https://i.comapeo.app/invite/#i=${CrockfordBase32.encode(
+    randomBytes(32)
+  )}&d=${CrockfordBase32.encode(randomBytes(32))}&n=test&p=test&e=${Math.floor(
+    Date.now() / 1000
+  )}&r=m`
+
+  assert.throws(
+    () => parseInviteURL(url),
+    {
+      code: MissingInviteURLParameter.code,
+      message: /missing the v parameter/,
+    },
+    'should throw MissingInviteURLParameter when v is missing'
+  )
+})
+
+test('parseInviteURL checks the version before other params', async (t) => {
+  const otherVersion = String(Number(URL_VERSION) + 1)
+  const key = (byteLength = 32) =>
+    CrockfordBase32.encode(randomBytes(byteLength))
+  const expiry = Math.floor(Date.now() / 1000)
+
+  const linksWithoutVersion = {
+    'otherwise valid link': `i=${key()}&d=${key()}&n=test&p=test&e=${expiry}&r=m`,
+    'missing params': `i=${key()}`,
+    'unknown role value': `i=${key()}&d=${key()}&n=test&p=test&e=${expiry}&r=x`,
+    'wrong-length invite id': `i=${key(
+      16
+    )}&d=${key()}&n=test&p=test&e=${expiry}&r=m`,
+    'wrong-length swarm public key': `i=${key()}&d=${key(
+      48
+    )}&n=test&p=test&e=${expiry}&r=m`,
+  }
+
+  for (const [name, params] of Object.entries(linksWithoutVersion)) {
+    await t.test(name, () => {
+      for (const hash of [
+        `${params}&v=${otherVersion}`,
+        `v=${otherVersion}&${params}`,
+      ]) {
+        assert.throws(
+          () => parseInviteURL(`https://i.comapeo.app/invite/#${hash}`),
+          { code: InvalidInviteURLVersion.code },
+          'should throw InvalidInviteURLVersion whatever else the link contains'
+        )
+      }
+    })
+  }
 })
 
 test('List pending invites over internet', async () => {
@@ -243,31 +310,44 @@ class MockLocalPeers extends LocalPeers {
   async sendProjectJoinDetails(deviceId, details) {
     this.emit('got-project-details', deviceId, details)
   }
+  /**
+   * @param {string} deviceId
+   * @param {import('../src/generated/rpc.js').Invite} invite
+   */
+  async sendInvite(deviceId, invite) {
+    this.emit('invite-response', deviceId, {
+      inviteId: invite.inviteId,
+      decision: InviteResponse_Decision.ACCEPT,
+    })
+  }
 }
 
 /** @extends {Roles} */
 class MockRoles {
+  /** @type {Map<string, import('../src/roles.js').Role>} */
+  #roles = new Map()
+
   /**
-   * @param {string} _deviceId
+   * @param {string} deviceId
    * @returns {Promise<import('../src/roles.js').Role>}
    */
-  async getRole(_deviceId) {
-    return ROLES[MEMBER_ROLE_ID]
+  async getRole(deviceId) {
+    const role = this.#roles.get(deviceId)
+    if (!role) throw new NotFoundError()
+    return role
   }
   /**
    * @returns {Promise<Map<string, import('../src/roles.js').Role>>} Map of deviceId to Role
    */
   async getAll() {
-    throw new Error('Not Implemented')
+    return new Map(this.#roles)
   }
   /**
    * @param {string} deviceId
    * @param {import('../src/roles.js').RoleIdAssignableToAnyone} roleId
-   * @param {object} [opts]
-   * @param {string} opts.reason
    */
-  async assignRole(deviceId, roleId, opts) {
-    throw new Error('Not Implemented' + deviceId + roleId + opts)
+  async assignRole(deviceId, roleId) {
+    this.#roles.set(deviceId, ROLES[roleId])
   }
 }
 
@@ -380,6 +460,7 @@ function setup({
 
   const rpc = new MockLocalPeers()
   const roles = new MockRoles()
+  void roles.assignRole(deviceId, MEMBER_ROLE_ID)
 
   const finalInviteLinks =
     inviteLinks ?? new MockInviteLinksApiForProject(projectKey.toString('hex'))
@@ -410,3 +491,197 @@ function setup({
     inviteLinkRPC,
   }
 }
+
+/**
+ * Set up a member with an internet invite that `peerId` has already redeemed.
+ * @param {Parameters<typeof setup>[0] & { peerId?: string }} [setupOptions]
+ */
+async function setupRedeemedInvite({
+  peerId = randomBytes(32).toString('hex'),
+  ...setupOptions
+} = {}) {
+  const ctx = setup(setupOptions)
+  const url = await ctx.member.createInviteLink({
+    roleId: MEMBER_ROLE_ID,
+  })
+  const inviteId = parseInviteURL(url).inviteIdString
+  const invite = /** @type {InviteLinkRecord} */ (
+    await ctx.inviteLinks.getById(inviteId)
+  )
+  await ctx.member[kHandleRedeemInviteOverInternet](peerId, invite)
+  return { ...ctx, inviteId, invite, peerId }
+}
+
+/**
+ * @param {string} inviteId
+ * @param {string} deviceId
+ * @param {MockInviteLinkRPC} rpc
+ */
+function emitCancel(rpc, inviteId, deviceId) {
+  rpc.emit('cancelled', { inviteId: Buffer.from(inviteId, 'hex') }, deviceId)
+}
+
+test('emits invite-link-join-request-cancelled when the joiner cancels', async () => {
+  const { member, inviteLinkRPC, peerId, inviteId } =
+    await setupRedeemedInvite()
+
+  const onCancelled = pEvent(member, 'invite-link-join-request-cancelled', {
+    multiArgs: true,
+  })
+
+  emitCancel(inviteLinkRPC, inviteId, peerId)
+
+  assert.deepEqual(await onCancelled, [peerId, inviteId])
+})
+
+test('acceptInviteLinkRequest fails with the cancellation error once the joiner has cancelled', async () => {
+  const { member, inviteLinkRPC, peerId, inviteId } =
+    await setupRedeemedInvite()
+
+  emitCancel(inviteLinkRPC, inviteId, peerId)
+
+  await assert.rejects(
+    () => member.acceptInviteLinkRequest(inviteId, peerId),
+    (err) => ensureKnownError(err).code === InviteCancelledByJoinerError.code
+  )
+})
+
+test('joiner cancellation aborts an in-flight invite send with the cancellation error', async () => {
+  const { member, inviteLinkRPC, rpc, peerId, inviteId } =
+    await setupRedeemedInvite()
+
+  // Hang in sendInvite so the cancellation lands while the invite is in flight
+  const sendGate = pDefer()
+  rpc.sendInvite = /** @type {typeof rpc.sendInvite} */ (
+    /** @type {unknown} */ (
+      async () => {
+        await sendGate.promise
+      }
+    )
+  )
+
+  const onAccept = member.acceptInviteLinkRequest(inviteId, peerId)
+
+  await delay(10)
+  emitCancel(inviteLinkRPC, inviteId, peerId)
+
+  await assert.rejects(
+    onAccept,
+    (err) => ensureKnownError(err).code === InviteCancelledByJoinerError.code
+  )
+
+  sendGate.resolve()
+})
+
+test('joiner cancellation during initial sync fails with the cancellation error and removes the member', async () => {
+  const { member, inviteLinkRPC, roles, peerId, inviteId } =
+    await setupRedeemedInvite({
+      waitForSyncWithPeer: (_deviceId, _namespaces, signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), {
+            once: true,
+          })
+        }),
+    })
+
+  const onAccept = member.acceptInviteLinkRequest(inviteId, peerId)
+
+  await delay(10)
+  emitCancel(inviteLinkRPC, inviteId, peerId)
+
+  await assert.rejects(
+    onAccept,
+    (err) => ensureKnownError(err).code === InviteCancelledByJoinerError.code
+  )
+
+  // leaveOnFail: the member that failed to sync is removed
+  const role = await roles.getRole(peerId)
+  assert.equal(role.roleId, BLOCKED_ROLE_ID)
+})
+
+test('a new connection clears a stale joiner cancellation', async () => {
+  const { member, inviteLinkRPC, peerId, inviteId, invite } =
+    await setupRedeemedInvite()
+
+  // The joiner cancels and goes away. No accept was in flight, so the
+  // cancellation marker lingers.
+  emitCancel(inviteLinkRPC, inviteId, peerId)
+  inviteLinkRPC.emit('disconnected', peerId)
+
+  // The peer reconnects and re-redeems, starting a fresh join attempt
+  inviteLinkRPC.emit('connection', null, peerId)
+  await member[kHandleRedeemInviteOverInternet](peerId, invite)
+
+  const decision = await member.acceptInviteLinkRequest(inviteId, peerId)
+  assert.equal(decision, InviteResponse_Decision.ACCEPT)
+})
+
+test('a cancellation for an invite we did not issue is acked but ignored', async () => {
+  const { member, inviteLinkRPC, peerId, inviteId } =
+    await setupRedeemedInvite()
+
+  let cancelledEmitted = false
+  member.on('invite-link-join-request-cancelled', () => {
+    cancelledEmitted = true
+  })
+
+  const unknownInviteId = randomBytes(32).toString('hex')
+  emitCancel(inviteLinkRPC, unknownInviteId, peerId)
+
+  // We ack so the joiner doesn't wait out the ack timeout
+  assert.deepEqual(
+    inviteLinkRPC.cancelJoinAckCalls.map(({ inviteId }) =>
+      inviteId.toString('hex')
+    ),
+    [unknownInviteId]
+  )
+
+  // But the unknown invite does not cancel this project's pending join,
+  // and no cancellation event is emitted for it
+  assert.equal(cancelledEmitted, false)
+  const decision = await member.acceptInviteLinkRequest(inviteId, peerId)
+  assert.equal(decision, InviteResponse_Decision.ACCEPT)
+})
+
+test("a joiner cancellation for another project's invite does not affect this project's in-flight invite", async () => {
+  const inviteLinkRPC = new MockInviteLinkRPC()
+  const peerId = randomBytes(32).toString('hex')
+
+  // Two projects on one device share the invite-link RPC, as in production
+  // where MapeoManager owns a single InviteLinkRPC
+  const otherProject = await setupRedeemedInvite({ inviteLinkRPC, peerId })
+  const syncGate = pDefer()
+  const syncStarted = pDefer()
+  const thisProject = await setupRedeemedInvite({
+    inviteLinkRPC,
+    peerId,
+    waitForSyncWithPeer: (_deviceId, _namespaces, signal) => {
+      syncStarted.resolve()
+      return new Promise((resolve, reject) => {
+        syncGate.promise.then(resolve)
+        signal.addEventListener('abort', () => reject(signal.reason), {
+          once: true,
+        })
+      })
+    },
+  })
+
+  // This project is mid-invite, hanging in the initial sync
+  const onAccept = thisProject.member.acceptInviteLinkRequest(
+    thisProject.inviteId,
+    peerId
+  )
+
+  // Wait until the invite is in the initial sync before cancelling
+  await syncStarted.promise
+
+  // The joiner cancels the join for the other project
+  emitCancel(inviteLinkRPC, otherProject.inviteId, peerId)
+
+  // Both projects ack the cancellation...
+  assert.equal(inviteLinkRPC.cancelJoinAckCalls.length, 2)
+  // ...but this project's in-flight invite is unaffected
+  syncGate.resolve()
+  const decision = await onAccept
+  assert.equal(decision, InviteResponse_Decision.ACCEPT)
+})

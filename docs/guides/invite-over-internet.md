@@ -15,6 +15,18 @@
   - On `failed` the join request's `error` is the error `code` (a string), and a
     `join-request-error` event is emitted with the full `KnownError` carrying the
     `inviteId` (use the event when you need `.message` / `.cause`)
+  - If the invitee is already an active member, the invitor auto-denies and the
+    join request fails with `AlreadyJoinedError` (carrying the project's public
+    ID as `.projectId`)
+  - Cancellation: `cancelJoinRequest` immediately fails the request with
+    `JoinProjectCancelledError` and notifies the invitor (with an ack, so the
+    invitor has processed it before the joiner's connection tears down). The
+    invitor's `project.$member` emits `invite-link-join-request-cancelled`
+    with `(deviceId, inviteId)`, whether the request was still pending or a
+    join was already in progress. If the
+    initial sync never completed, the invitor blocks the joiner — link invites
+    always use `leaveOnFail` — and `acceptInviteLinkRequest` rejects with
+    `InviteCancelledByJoinerError`.
   - Finished (`failed`/`completed`) join requests stay in the list (visible via
     `getJoinRequests` / `getJoinRequestById`). An in-flight request for the same
     invite ID throws `ExistingJoinRequestError`; re-clicking a link whose previous
@@ -39,6 +51,7 @@ manager.on('invite-link-join-request', async (projectId, deviceId, inviteId, nam
   // UnknownInviteIDError
   // PeerDisconnectedSinceRedeemingInviteError
   // InviteAbortedError
+  // InviteCancelledByJoinerError — the joiner cancelled the join
 
   // You can also deny the request
   await project.$member.denyInviteLinkRequest(inviteId, deviceId)
@@ -53,6 +66,12 @@ const url = await project.$member.createInviteLink({
 // cancel at any time
 await project.$member.cancelInviteLink(inviteId)
 // InvalidInternetInviteURLError
+
+// Learn when an invitee cancels a join request (or an in-progress join),
+// e.g. to dismiss the accept/deny prompt for that deviceId
+project.$member.on('invite-link-join-request-cancelled', (deviceId, inviteId) => {
+  // The invitee identified by deviceId cancelled their join request
+})
 
 // get curren list
 const [{
@@ -79,7 +98,8 @@ const {
 
 // Listen for join progress updates
 // update.status: 'connecting' | 'connected' | 'accepted' | 'completed' | 'failed'
-// update.projectId is set on 'completed'
+// update.projectId is set on 'completed', and on 'failed' when the invitor
+// denied the join because the peer is already joined (AlreadyJoinedError)
 // update.inviteId can be used to differantiat between concurrent invites
 // update.url is te original URL
 // update.error is the error code (string), set on 'failed'
@@ -102,6 +122,7 @@ manager.inviteLinks.on('join-request-update', (update) => {
     case 'failed':
       // Join failed — update.error has the error code (e.g. 'CONNECTION_LOST_ERROR')
       // Subscribe to 'join-request-error' for the full KnownError and its .cause
+      // On already-joined denials, update.projectId has the project ID
       break
   }
 })
@@ -121,15 +142,18 @@ const {
   url: originalUrl,
   status,     // 'connecting' | 'connected' | 'accepted' | 'completed' | 'failed'
   error,      // string | null — error code, set on 'failed'
-  projectId,  // string | undefined — set on 'completed'
+  projectId,  // string | undefined — set on 'completed', or on 'failed' for already-joined denials
 } = manager.inviteLinks.createJoinRequest(url)
 // ExistingJoinRequestError — an in-flight request already exists for this invite ID
 // A finished (failed/completed) request for the same invite ID is replaced with
 // a fresh attempt; finished requests for other invites are left in place.
 
 // Cancel the join at any time (use inviteId from the URL or joinRequest)
-// Cancelling transitions the request to 'failed' and leaves it in the list
-manager.inviteLinks.cancelJoinRequest(inviteIdString)
+// Cancelling transitions the request to 'failed' and leaves it in the list.
+// Cancelling a request that has already finished is a no-op.
+// The promise resolves once the invitor has acked the cancellation and
+// the connection has torn down.
+await manager.inviteLinks.cancelJoinRequest(inviteIdString)
 // JoinRequestNotFoundError — no pending join for this invite ID
 
 // List all join requests: in-flight plus any that finished (failed/completed),
@@ -172,6 +196,9 @@ try {
   // ConnectionLostError — connection to the invitor was lost after the redeem
   // UnknownInviteIDError — invitor does not recognise the invite id
   // InviteDeniedByInviterError — invitor denied the request
+  // AlreadyJoinedError — the invitor already has this device as a member.
+  //   Carries the project's public ID as .projectId so the app can name it.
+  //   .projectId may be undefined if the other side is an older version.
   // JoinProjectCancelledError — cancelled by invitee
   throw error
 }
@@ -195,4 +222,10 @@ sequenceDiagram
     J->>I: Accept ack
     I->>J: Invite over local-peers
     J->>I: auto-accept invite and join
+    opt Joiner cancels the join
+        J->>I: Cancel join over invite RPC
+        I->>J: Cancel join ack
+        Note over I: project.$member emits invite-link-join-request-cancelled
+        Note over I: acceptInviteLinkRequest rejects with InviteCancelledByJoinerError
+    end
 ```

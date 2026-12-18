@@ -5,25 +5,42 @@ import { PeerNotFoundError } from '../../src/errors.js'
  * @typedef {object} MockInviteLinkRPCOptions
  * @property {TypedEmitter} [inviteApi] If set, redeem emits invite-received on this emitter
  * @property {string} [denyReason] If set, redeem triggers a deny instead of accept
+ * @property {string} [denyProjectId] If set, included in the deny payload (simulates the optional projectId field on DenyInviteOverInternet)
  * @property {boolean} [noResponse] If true, redeem does not emit any response events
  * @property {boolean} [throwOnMarkReady] If true, markReady throws PeerNotFoundError
+ * @property {Promise<unknown>} [waitForPeerGate] If set, waitForPeer awaits this before resolving
+ */
+
+/**
+ * @typedef {{
+ *   'wait-for-peer': (deviceId: string) => void,
+ *   accepted: (payload: { inviteId: Buffer }, deviceId: string) => void,
+ *   denied: (payload: { inviteId: Buffer, reason: string, projectId?: string }, deviceId: string) => void,
+ *   cancelled: (payload: { inviteId: Buffer }, deviceId: string) => void,
+ *   disconnected: (deviceId: string) => void,
+ *   connection: (stream: unknown, deviceId: string) => void
+ * }} MockInviteLinkRPCEvents
  */
 
 /**
  * Shared mock of InviteLinkRPC for use in both joiner and member-api tests.
  * Records all method calls for assertions.
  *
- * @extends {TypedEmitter}
+ * @extends {TypedEmitter<MockInviteLinkRPCEvents>}
  */
 export class MockInviteLinkRPC extends TypedEmitter {
   /** @type {TypedEmitter|undefined} */
   #inviteApi
   /** @type {string|undefined} */
   #denyReason
+  /** @type {string|undefined} */
+  #denyProjectId
   /** @type {boolean} */
   #noResponse
   /** @type {boolean} */
   #throwOnMarkReady
+  /** @type {Promise<unknown>|undefined} */
+  #waitForPeerGate
 
   /** @type {string[]} */
   waitForPeerCalls = []
@@ -39,6 +56,10 @@ export class MockInviteLinkRPC extends TypedEmitter {
   denyCalls = []
   /** @type {{inviteId: Buffer, deviceId: string}[]} */
   denyAckCalls = []
+  /** @type {{inviteId: Buffer, deviceId: string}[]} */
+  cancelJoinCalls = []
+  /** @type {{inviteId: Buffer, deviceId: string}[]} */
+  cancelJoinAckCalls = []
   /** @type {string[]} */
   disconnectCalls = []
   /** @type {string[]} */
@@ -50,19 +71,25 @@ export class MockInviteLinkRPC extends TypedEmitter {
   constructor({
     inviteApi,
     denyReason,
+    denyProjectId,
     noResponse = false,
     throwOnMarkReady = false,
+    waitForPeerGate,
   } = {}) {
     super()
     this.#inviteApi = inviteApi
     this.#denyReason = denyReason
+    this.#denyProjectId = denyProjectId
     this.#noResponse = noResponse
     this.#throwOnMarkReady = throwOnMarkReady
+    this.#waitForPeerGate = waitForPeerGate
   }
 
   /** @param {string} deviceId */
   async waitForPeer(deviceId) {
     this.waitForPeerCalls.push(deviceId)
+    this.emit('wait-for-peer', deviceId)
+    if (this.#waitForPeerGate) await this.#waitForPeerGate
   }
 
   /**
@@ -82,7 +109,10 @@ export class MockInviteLinkRPC extends TypedEmitter {
     if (!this.#denyReason) {
       this.emit('accepted', { inviteId }, deviceId)
     } else {
-      this.emit('denied', { inviteId, reason: this.#denyReason }, deviceId)
+      /** @type {{ inviteId: Buffer, reason: string, projectId?: string }} */
+      const payload = { inviteId, reason: this.#denyReason }
+      if (this.#denyProjectId) payload.projectId = this.#denyProjectId
+      this.emit('denied', payload, deviceId)
     }
   }
 
@@ -125,6 +155,22 @@ export class MockInviteLinkRPC extends TypedEmitter {
    */
   async denyAck(inviteId, deviceId) {
     this.denyAckCalls.push({ inviteId, deviceId })
+  }
+
+  /**
+   * @param {Buffer} inviteId
+   * @param {string} deviceId
+   */
+  async cancelJoin(inviteId, deviceId) {
+    this.cancelJoinCalls.push({ inviteId, deviceId })
+  }
+
+  /**
+   * @param {Buffer} inviteId
+   * @param {string} deviceId
+   */
+  async cancelJoinAck(inviteId, deviceId) {
+    this.cancelJoinAckCalls.push({ inviteId, deviceId })
   }
 
   /** @param {string} deviceId */

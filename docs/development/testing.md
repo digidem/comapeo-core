@@ -28,11 +28,16 @@ To test against an image built for another architecture, also set
 `DOCKER_DEFAULT_PLATFORM`, for example `linux/amd64`. When a test fails, the
 last lines of its server's logs are printed.
 
-CI runs `server.js` against each released comapeo-cloud image listed in
-`.github/workflows/server-release-test.yml`, so that a core release is checked
-against the server versions that may be deployed. Add new releases there: a
-release pull request fails while the latest comapeo-cloud release is missing
-from the list, and other pull requests show a warning.
+CI runs `server.js` against each comapeo-cloud release listed in
+`test-e2e/server-images.json`, and the Fly tests deploy the newest one. When
+comapeo-cloud publishes a release, `server-images.yml` opens a pull request to
+add it, and a release pull request fails while the list is out of date. To
+update it by hand, run `scripts/update-server-images.sh`; to stop testing an
+old server version, remove it from the start of the list.
+
+[Compatibility testing](https://github.com/digidem/comapeo-cloud/blob/main/docs/compatibility-testing.md)
+in comapeo-cloud describes how core and the server are tested against each
+other's releases in both repositories, and why.
 
 ## How to write tests
 
