@@ -45,7 +45,7 @@ import {
   NetworkError,
 } from '../src/errors.js'
 
-/** @import { FastifyInstance } from 'fastify' */
+/** @import { CloudServer } from './server-utils.js' */
 /** @import { MapeoManager } from '../src/mapeo-manager.js' */
 /** @import { MapeoProject } from '../src/mapeo-project.js' */
 /** @import { State as SyncState } from '../src/sync/sync-api.js' */
@@ -1080,7 +1080,7 @@ function trackServerSyncState(project, serverDeviceId) {
  * The number of presets that the server has indexed, once it has `expected`
  * of them or has had 5 seconds to.
  *
- * @param {FastifyInstance} server
+ * @param {CloudServer} server
  * @param {string} projectId
  * @param {number} expected
  */
