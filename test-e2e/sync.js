@@ -12,9 +12,11 @@ import {
   connectPeers,
   createManager,
   createManagers,
+  createProjectPair,
   invite,
   seedDatabases,
   seedProjectBlobs,
+  seedProjectDatabase,
   waitForPeers,
   waitForSync,
 } from './utils.js'
@@ -530,6 +532,441 @@ test('sync only happens if both sides are enabled', async (t) => {
   )
 })
 
+test('stopping sync keeps serving a peer that is still downloading', async (t) => {
+  const pair = await createProjectPair(t)
+  const { invitorProject, inviteeProject } = pair
+
+  const blobs = await seedProjectBlobs(invitorProject, t, {
+    photoCount: 20,
+    audioCount: 0,
+  })
+  const link = await startSyncAndHoldMidTransfer(t, pair, { want: true })
+
+  /** @type {State['data'][]} */ const dataStatesAfterStop = []
+  invitorProject.$sync.on('sync-state', ({ data }) => {
+    dataStatesAfterStop.push(data)
+  })
+  invitorProject.$sync.stop()
+  assert.deepEqual(
+    invitorProject.$sync.getState().data,
+    { isSyncEnabled: true, status: 'stopping' },
+    'invitor is finishing with the invitee before stopping'
+  )
+  link.resume()
+
+  await inviteeProject.$sync.waitForSync('full', { timeoutMs: 10_000 })
+
+  for (const { blobId, hashes } of blobs) {
+    for (const variant of ['original', 'preview', 'thumbnail']) {
+      await assertHasBlob(
+        inviteeProject,
+        // @ts-expect-error
+        { ...blobId, variant },
+        // @ts-expect-error
+        hashes[variant],
+        'invitee received everything the invitor had before it stopped'
+      )
+    }
+  }
+
+  await waitForSyncStopped(invitorProject)
+  assert.deepEqual(
+    invitorProject.$sync.getState().data,
+    { isSyncEnabled: false, status: 'stopped' },
+    'invitor has stopped once the invitee has everything'
+  )
+  for (const data of dataStatesAfterStop) {
+    assert.equal(
+      data.isSyncEnabled,
+      data.status === 'stopping',
+      'data sync stays enabled exactly as long as it is stopping'
+    )
+  }
+
+  const [laterBlob] = await seedProjectBlobs(invitorProject, t, {
+    photoCount: 1,
+    audioCount: 0,
+  })
+  await delay(1000)
+  await assertDoesNotHaveBlob(
+    inviteeProject,
+    { ...laterBlob.blobId, variant: 'original' },
+    'blob added after stopping does not sync'
+  )
+})
+
+test('stopping sync finishes downloading from a peer', async (t) => {
+  const pair = await createProjectPair(t)
+  const { invitorProject, inviteeProject } = pair
+
+  const blobs = await seedProjectBlobs(inviteeProject, t, {
+    photoCount: 20,
+    audioCount: 0,
+  })
+  const link = await startSyncAndHoldMidTransfer(t, pair, { wanted: true })
+
+  invitorProject.$sync.stop()
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
+    'invitor is finishing with the invitee before stopping'
+  )
+  link.resume()
+
+  await waitForSyncStopped(invitorProject)
+  await assertHasBlobs(
+    invitorProject,
+    blobs,
+    'invitor finished downloading from the invitee after stopping'
+  )
+})
+
+test('both sides stopping mid-sync finish syncing with each other', async (t) => {
+  const pair = await createProjectPair(t)
+  const { invitorProject, inviteeProject } = pair
+
+  // Both data namespaces outstanding in both directions when they stop
+  const seedOpts = {
+    schemas: /** @type {const} */ (['observation']),
+    seedCounts: new Map(/** @type {const} */ ([['observation', 300]])),
+  }
+  const [, , invitorBlobs, inviteeBlobs] = await Promise.all([
+    seedProjectDatabase(invitorProject, seedOpts),
+    seedProjectDatabase(inviteeProject, seedOpts),
+    seedProjectBlobs(invitorProject, t, { photoCount: 10, audioCount: 0 }),
+    seedProjectBlobs(inviteeProject, t, { photoCount: 10, audioCount: 0 }),
+  ])
+  const link = await startSyncAndHoldMidTransfer(t, pair, {
+    want: true,
+    wanted: true,
+  })
+
+  invitorProject.$sync.stop()
+  inviteeProject.$sync.stop()
+  for (const project of [invitorProject, inviteeProject]) {
+    assert.equal(
+      project.$sync.getState().data.status,
+      'stopping',
+      'both sides are finishing with each other'
+    )
+  }
+  link.resume()
+
+  await waitForSync([invitorProject, inviteeProject], 'full')
+  await Promise.all([
+    waitForSyncStopped(invitorProject),
+    waitForSyncStopped(inviteeProject),
+  ])
+  await assertHasBlobs(
+    inviteeProject,
+    invitorBlobs,
+    'invitee finished downloading from the invitor'
+  )
+  await assertHasBlobs(
+    invitorProject,
+    inviteeBlobs,
+    'invitor finished downloading from the invitee'
+  )
+})
+
+test('a peer that connects after stopping sync is not sent data', async (t) => {
+  const managers = await createManagers(3, t)
+  const [invitor, invitee, latecomer] = managers
+
+  const disconnectAll = connectPeers(managers)
+  const projectId = await invitor.createProject({ name: 'Mapeo' })
+  await invite({ invitor, invitees: [invitee, latecomer], projectId })
+  const projects = await Promise.all(
+    managers.map((m) => m.getProject(projectId))
+  )
+  const [invitorProject, inviteeProject, latecomerProject] = projects
+  await waitForSync(projects, 'initial')
+  await disconnectAll()
+
+  const blobs = await seedProjectBlobs(invitorProject, t, {
+    photoCount: 20,
+    audioCount: 0,
+  })
+
+  const disconnectInvitee = connectPeers([invitor, invitee])
+  t.after(disconnectInvitee)
+  const inviteeIsDownloading = waitForDataTransfer(
+    invitorProject,
+    invitee.deviceId,
+    { want: true }
+  )
+  for (const project of projects) project.$sync.start()
+  await inviteeIsDownloading
+
+  invitorProject.$sync.stop()
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
+    'invitor is stopping'
+  )
+
+  const disconnectLatecomer = connectPeers([invitor, latecomer])
+  t.after(disconnectLatecomer)
+  await waitForSync([invitorProject, latecomerProject], 'initial')
+
+  await inviteeProject.$sync.waitForSync('full', { timeoutMs: 10_000 })
+  await waitForSyncStopped(invitorProject)
+
+  await delay(1000)
+  assert.deepEqual(
+    invitorProject.$sync.getState().remoteDeviceSyncState[latecomer.deviceId]
+      ?.data.isSyncEnabled,
+    false,
+    'invitor never enabled data sync with the latecomer'
+  )
+  for (const { blobId } of blobs) {
+    await assertDoesNotHaveBlob(
+      latecomerProject,
+      { ...blobId, variant: 'original' },
+      'latecomer did not receive any blobs'
+    )
+  }
+})
+
+test('stopping sync drops a peer that stops making progress', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const pair = await createProjectPair(t)
+  const { invitee, invitorProject } = pair
+  await seedProjectBlobs(invitorProject, t, { photoCount: 20, audioCount: 0 })
+  await startSyncAndHoldMidTransfer(t, pair, { want: true })
+
+  invitorProject.$sync.stop()
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
+    'invitor is finishing with the invitee before stopping'
+  )
+  await clock.tickAsync(20_000)
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
+    'still finishing 20 s after stopping with no progress'
+  )
+
+  // Past the 30 s that a stopped side waits for a peer making no progress
+  await clock.tickAsync(20_000)
+  await waitForSyncStopped(invitorProject)
+  const { remoteDeviceSyncState } = invitorProject.$sync.getState()
+  const inviteeState = remoteDeviceSyncState[invitee.deviceId]
+  assert(inviteeState, 'invitee is still connected')
+  assert(!inviteeState.data.isSyncEnabled, 'data sync with invitee is closed')
+  assert(inviteeState.data.want > 0, 'invitee still wanted blocks when dropped')
+})
+
+test('stopping sync keeps waiting for a slow peer that is making progress', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const pair = await createProjectPair(t)
+  const { invitee, invitorProject } = pair
+  await seedProjectBlobs(invitorProject, t, { photoCount: 20, audioCount: 0 })
+  const link = await startSyncAndHoldMidTransfer(t, pair, {
+    want: true,
+    latencyMs: 20,
+  })
+
+  const inviteeWant = () =>
+    invitorProject.$sync.getState().remoteDeviceSyncState[invitee.deviceId]
+      ?.data.want ?? 0
+
+  invitorProject.$sync.stop()
+  await clock.tickAsync(20_000)
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
+    'still finishing 20 s after stopping with no progress'
+  )
+
+  // Let a little through, so the stall timer restarts
+  const wantBefore = inviteeWant()
+  const inviteeProgressed = pEvent(invitorProject.$sync, 'sync-state', {
+    filter: () => inviteeWant() < wantBefore,
+    timeout: 10_000,
+  })
+  link.resume()
+  await inviteeProgressed
+  link.pause()
+  assert(inviteeWant() > 0, 'invitee still wants blocks')
+
+  await clock.tickAsync(20_000)
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
+    'still finishing 40 s after stopping, 20 s after the last progress'
+  )
+
+  await clock.tickAsync(20_000)
+  await waitForSyncStopped(invitorProject)
+})
+
+test('stopping sync finishes when the peer it is waiting for disconnects', async (t) => {
+  const pair = await createProjectPair(t)
+  const { invitorProject } = pair
+  await seedProjectBlobs(invitorProject, t, { photoCount: 20, audioCount: 0 })
+  const link = await startSyncAndHoldMidTransfer(t, pair, { want: true })
+
+  invitorProject.$sync.stop()
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
+    'invitor is stopping'
+  )
+
+  await link.destroy()
+  await waitForSyncStopped(invitorProject)
+})
+
+test('backgrounding after stopping sync still finishes with the peer', async (t) => {
+  const pair = await createProjectPair(t)
+  const { invitor, invitorProject, inviteeProject } = pair
+  const blobs = await seedProjectBlobs(invitorProject, t, {
+    photoCount: 20,
+    audioCount: 0,
+  })
+  const link = await startSyncAndHoldMidTransfer(t, pair, { want: true })
+
+  invitorProject.$sync.stop()
+  invitor.onBackgrounded()
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
+    'invitor is still finishing with the invitee after being backgrounded'
+  )
+  link.resume()
+
+  await waitForSyncStopped(invitorProject)
+  await assertHasBlobs(
+    inviteeProject,
+    blobs,
+    'invitee received everything before the invitor stopped'
+  )
+  assert.equal(
+    invitorProject.$sync.getState().initial.isSyncEnabled,
+    false,
+    'invitor has fully stopped once the invitee has everything'
+  )
+})
+
+test('starting sync while backgrounded and stopping resumes syncing', async (t) => {
+  const pair = await createProjectPair(t)
+  const { invitor, invitorProject, inviteeProject } = pair
+  const blobs = await seedProjectBlobs(invitorProject, t, {
+    photoCount: 20,
+    audioCount: 0,
+  })
+  const link = await startSyncAndHoldMidTransfer(t, pair, { want: true })
+
+  invitorProject.$sync.stop()
+  invitor.onBackgrounded()
+  invitorProject.$sync.start()
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'syncing',
+    'starting again cancels the stop'
+  )
+  link.resume()
+
+  await inviteeProject.$sync.waitForSync('full', { timeoutMs: 10_000 })
+  await assertHasBlobs(
+    inviteeProject,
+    blobs,
+    'invitee received everything from the backgrounded invitor'
+  )
+  await waitForSyncStopped(invitorProject)
+  assert.equal(
+    invitorProject.$sync.getState().initial.isSyncEnabled,
+    false,
+    'invitor has fully stopped once the invitee has everything'
+  )
+})
+
+test('stopping again after starting restarts the stall timer', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const pair = await createProjectPair(t)
+  const { invitorProject } = pair
+  await seedProjectBlobs(invitorProject, t, { photoCount: 20, audioCount: 0 })
+  await startSyncAndHoldMidTransfer(t, pair, { want: true })
+
+  invitorProject.$sync.stop()
+  await clock.tickAsync(20_000)
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
+    'still finishing 20 s after the first stop'
+  )
+
+  invitorProject.$sync.start()
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'syncing',
+    'starting again cancels the stop'
+  )
+  invitorProject.$sync.stop()
+
+  // 40 s after the first stop: the timer from the first stop would have fired
+  await clock.tickAsync(20_000)
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
+    'still finishing 20 s after the second stop'
+  )
+
+  await clock.tickAsync(20_000)
+  await waitForSyncStopped(invitorProject)
+})
+
+test('starting sync again after dropping a stalled peer resumes downloading', async (t) => {
+  const clock = FakeTimers.install({ shouldAdvanceTime: true })
+  t.after(() => clock.uninstall())
+
+  const pair = await createProjectPair(t)
+  const { invitee, invitorProject, inviteeProject } = pair
+  const invitorBlobs = await seedProjectBlobs(invitorProject, t, {
+    photoCount: 20,
+    audioCount: 0,
+  })
+  const link = await startSyncAndHoldMidTransfer(t, pair, { want: true })
+
+  invitorProject.$sync.stop()
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'stopping',
+    'invitor is finishing with the invitee before stopping'
+  )
+  await clock.tickAsync(40_000)
+  await waitForSyncStopped(invitorProject)
+  const dropped = invitorProject.$sync.getState()
+  assert(
+    !dropped.remoteDeviceSyncState[invitee.deviceId]?.data.isSyncEnabled,
+    'data sync with the stalled invitee is closed'
+  )
+
+  invitorProject.$sync.start()
+  assert.equal(
+    invitorProject.$sync.getState().data.status,
+    'syncing',
+    'invitor is syncing again'
+  )
+  link.resume()
+
+  await waitForSync([invitorProject, inviteeProject], 'full')
+
+  await assertHasBlobs(
+    inviteeProject,
+    invitorBlobs,
+    'invitee downloaded the rest of the invitor blobs after starting again'
+  )
+})
+
 test('auto-stop', async (t) => {
   const clock = FakeTimers.install({ shouldAdvanceTime: true })
   t.after(() => clock.uninstall())
@@ -1023,6 +1460,11 @@ test('Sync state emitted when starting and stopping sync', async function (t) {
   const disconnect = connectPeers(managers)
   t.after(disconnect)
   await invite({ invitor, invitees, projectId })
+  // Give the invitee something to want. It never starts data sync, so stop()
+  // has no one to finish with and must stop at once.
+  await project.observation.create(valueOf(generate('observation')[0]))
+  const inviteeProject = await invitees[0].getProject(projectId)
+  await waitForSync([project, inviteeProject], 'initial')
 
   /** @type {State[]} */ const statesAfterStart = []
   states = statesAfterStart
@@ -1071,7 +1513,7 @@ test('updates sync state when peers are added', async (t) => {
     invitorProject.$sync.getState(),
     {
       initial: { isSyncEnabled: true },
-      data: { isSyncEnabled: false },
+      data: { isSyncEnabled: false, status: 'stopped' },
       remoteDeviceSyncState: {},
     },
     'data sync state is correct at start'
@@ -1085,7 +1527,7 @@ test('updates sync state when peers are added', async (t) => {
     invitorProject.$sync.getState(),
     {
       initial: { isSyncEnabled: true },
-      data: { isSyncEnabled: false },
+      data: { isSyncEnabled: false, status: 'stopped' },
       remoteDeviceSyncState: {
         [invitee.deviceId]: {
           initial: { isSyncEnabled: true, want: 0, wanted: 0 },
@@ -1147,7 +1589,7 @@ test('Correct sync state prior to data sync', async function (t) {
 
     return {
       initial: { isSyncEnabled: true },
-      data: { isSyncEnabled: false },
+      data: { isSyncEnabled: false, status: 'stopped' },
       remoteDeviceSyncState,
     }
   })
@@ -1530,14 +1972,8 @@ test(
   'sync continues when a peer reconnects while its old connection is still open',
   { timeout: 60_000 },
   async (t) => {
-    const [ma, mb] = await createManagers(2, t)
-    const disconnectInvite = connectPeers([ma, mb])
-    const projectId = await ma.createProject({ name: 'reconnect' })
-    await invite({ invitor: ma, invitees: [mb], projectId })
-    await disconnectInvite()
-
-    const projectA = await ma.getProject(projectId)
-    const projectB = await mb.getProject(projectId)
+    const { invitorProject: projectA, inviteeProject: projectB } =
+      await createProjectPair(t)
     const projects = [projectA, projectB]
 
     const link1 = connectProjectsControllably(projectA, projectB)
@@ -1627,6 +2063,74 @@ async function syncProjects(projects) {
 }
 
 /**
+ * Connect a pair over a link that can be paused, start data sync on both
+ * sides, and pause the link once data is outstanding. Returns the paused link.
+ *
+ * @param {import('node:test').TestContext} t
+ * @param {Awaited<ReturnType<typeof createProjectPair>>} pair
+ * @param {object} opts
+ * @param {boolean} [opts.want] hold while the invitee still wants data from the invitor
+ * @param {boolean} [opts.wanted] hold while the invitor still wants data from the invitee
+ * @param {number} [opts.latencyMs]
+ */
+async function startSyncAndHoldMidTransfer(
+  t,
+  { invitee, invitorProject, inviteeProject },
+  { want, wanted, latencyMs }
+) {
+  const link = connectProjectsControllably(invitorProject, inviteeProject, {
+    latencyMs,
+  })
+  t.after(() => link.destroy())
+  await waitForSync([invitorProject, inviteeProject], 'initial')
+  const isMidTransfer = waitForDataTransfer(invitorProject, invitee.deviceId, {
+    want,
+    wanted,
+  })
+  invitorProject.$sync.start()
+  inviteeProject.$sync.start()
+  await isMidTransfer
+  link.pause()
+  return link
+}
+
+/**
+ * Wait until data sync with a peer is under way with blocks outstanding.
+ *
+ * @param {MapeoProject} project
+ * @param {string} peerId
+ * @param {object} opts
+ * @param {boolean} [opts.want] the peer still wants data from us
+ * @param {boolean} [opts.wanted] we still want data from the peer
+ */
+async function waitForDataTransfer(project, peerId, { want, wanted }) {
+  const isMidTransfer = () => {
+    const data = project.$sync.getState().remoteDeviceSyncState[peerId]?.data
+    if (!data?.isSyncEnabled) return false
+    return (!want || data.want > 0) && (!wanted || data.wanted > 0)
+  }
+  if (isMidTransfer()) return
+  // 'sync-state' is throttled, and a small transfer can finish within one window
+  await pEvent(project.$sync[kSyncState], 'update', {
+    filter: isMidTransfer,
+    timeout: 10_000,
+  })
+}
+
+/**
+ * Resolves once `project` has finished stopping data sync
+ *
+ * @param {MapeoProject} project
+ */
+async function waitForSyncStopped(project) {
+  if (project.$sync.getState().data.status === 'stopped') return
+  await pEvent(project.$sync, 'sync-state', {
+    filter: ({ data }) => data.status === 'stopped',
+    timeout: 10_000,
+  })
+}
+
+/**
  * @param {MapeoProject} project
  * @param {BlobId} blobId
  * @param {Buffer} expectedHash
@@ -1643,11 +2147,29 @@ async function assertHasBlob(project, blobId, expectedHash, message) {
 
 /**
  * @param {MapeoProject} project
+ * @param {Awaited<ReturnType<typeof seedProjectBlobs>>} blobs
+ * @param {string} [message]
+ */
+async function assertHasBlobs(project, blobs, message) {
+  for (const { blobId, hashes } of blobs) {
+    await assertHasBlob(
+      project,
+      { ...blobId, variant: 'original' },
+      hashes.original,
+      message
+    )
+  }
+}
+
+/**
+ * @param {MapeoProject} project
  * @param {BlobId} blobId
  * @param {string} [message]
  */
 async function assertDoesNotHaveBlob(project, blobId, message) {
   const url = await project.$blobs.getUrl(blobId)
   const response = await request(url, { reset: true })
+  // Drain so a 200 does not leave the connection hanging on failure
+  await response.body.dump()
   assert.equal(response.statusCode, 404, message)
 }

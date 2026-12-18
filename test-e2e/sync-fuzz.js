@@ -20,6 +20,7 @@ import assert from 'node:assert/strict'
 import { randomInt } from 'node:crypto'
 import * as process from 'node:process'
 import test from 'node:test'
+import { pEvent } from 'p-event'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { valueOf } from '../src/utils.js'
@@ -192,7 +193,14 @@ function getPossibleNextActionsForProject(project, index) {
   if (isSyncEnabled(project)) {
     result.push(async (expectedState) => {
       project.$sync.stop()
-      await delay(10)
+      // stop() finishes with peers that are mid transfer, and data can still
+      // reach them until it has
+      if (project.$sync.getState().data.status !== 'stopped') {
+        await pEvent(project.$sync, 'sync-state', {
+          filter: ({ data }) => data.status === 'stopped',
+          timeout: 35_000,
+        })
+      }
 
       const myProject = expectedState[index]
       return {

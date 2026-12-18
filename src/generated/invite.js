@@ -106,6 +106,9 @@ export var DenyInviteOverInternet = {
         if (message.reason !== DenyInviteOverInternet_DenyReason.unspecified) {
             writer.uint32(16).int32(denyInviteOverInternet_DenyReasonToNumber(message.reason));
         }
+        if (message.projectId !== undefined) {
+            writer.uint32(26).string(message.projectId);
+        }
         return writer;
     },
     decode: function (input, length) {
@@ -127,6 +130,12 @@ export var DenyInviteOverInternet = {
                     }
                     message.reason = denyInviteOverInternet_DenyReasonFromJSON(reader.int32());
                     continue;
+                case 3:
+                    if (tag !== 26) {
+                        break;
+                    }
+                    message.projectId = reader.string();
+                    continue;
             }
             if ((tag & 7) === 4 || tag === 0) {
                 break;
@@ -139,10 +148,11 @@ export var DenyInviteOverInternet = {
         return DenyInviteOverInternet.fromPartial(base !== null && base !== void 0 ? base : {});
     },
     fromPartial: function (object) {
-        var _a, _b;
+        var _a, _b, _c;
         var message = createBaseDenyInviteOverInternet();
         message.inviteId = (_a = object.inviteId) !== null && _a !== void 0 ? _a : Buffer.alloc(0);
         message.reason = (_b = object.reason) !== null && _b !== void 0 ? _b : DenyInviteOverInternet_DenyReason.unspecified;
+        message.projectId = (_c = object.projectId) !== null && _c !== void 0 ? _c : undefined;
         return message;
     },
 };
@@ -184,6 +194,48 @@ export var AcceptInviteOverInternet = {
     fromPartial: function (object) {
         var _a;
         var message = createBaseAcceptInviteOverInternet();
+        message.inviteId = (_a = object.inviteId) !== null && _a !== void 0 ? _a : Buffer.alloc(0);
+        return message;
+    },
+};
+function createBaseCancelJoinOverInternet() {
+    return { inviteId: Buffer.alloc(0) };
+}
+export var CancelJoinOverInternet = {
+    encode: function (message, writer) {
+        if (writer === void 0) { writer = _m0.Writer.create(); }
+        if (message.inviteId.length !== 0) {
+            writer.uint32(10).bytes(message.inviteId);
+        }
+        return writer;
+    },
+    decode: function (input, length) {
+        var reader = input instanceof _m0.Reader ? input : _m0.Reader.create(input);
+        var end = length === undefined ? reader.len : reader.pos + length;
+        var message = createBaseCancelJoinOverInternet();
+        while (reader.pos < end) {
+            var tag = reader.uint32();
+            switch (tag >>> 3) {
+                case 1:
+                    if (tag !== 10) {
+                        break;
+                    }
+                    message.inviteId = reader.bytes();
+                    continue;
+            }
+            if ((tag & 7) === 4 || tag === 0) {
+                break;
+            }
+            reader.skipType(tag & 7);
+        }
+        return message;
+    },
+    create: function (base) {
+        return CancelJoinOverInternet.fromPartial(base !== null && base !== void 0 ? base : {});
+    },
+    fromPartial: function (object) {
+        var _a;
+        var message = createBaseCancelJoinOverInternet();
         message.inviteId = (_a = object.inviteId) !== null && _a !== void 0 ? _a : Buffer.alloc(0);
         return message;
     },
@@ -310,6 +362,48 @@ export var AcceptInviteOverInternetAck = {
     fromPartial: function (object) {
         var _a;
         var message = createBaseAcceptInviteOverInternetAck();
+        message.inviteId = (_a = object.inviteId) !== null && _a !== void 0 ? _a : Buffer.alloc(0);
+        return message;
+    },
+};
+function createBaseCancelJoinOverInternetAck() {
+    return { inviteId: Buffer.alloc(0) };
+}
+export var CancelJoinOverInternetAck = {
+    encode: function (message, writer) {
+        if (writer === void 0) { writer = _m0.Writer.create(); }
+        if (message.inviteId.length !== 0) {
+            writer.uint32(10).bytes(message.inviteId);
+        }
+        return writer;
+    },
+    decode: function (input, length) {
+        var reader = input instanceof _m0.Reader ? input : _m0.Reader.create(input);
+        var end = length === undefined ? reader.len : reader.pos + length;
+        var message = createBaseCancelJoinOverInternetAck();
+        while (reader.pos < end) {
+            var tag = reader.uint32();
+            switch (tag >>> 3) {
+                case 1:
+                    if (tag !== 10) {
+                        break;
+                    }
+                    message.inviteId = reader.bytes();
+                    continue;
+            }
+            if ((tag & 7) === 4 || tag === 0) {
+                break;
+            }
+            reader.skipType(tag & 7);
+        }
+        return message;
+    },
+    create: function (base) {
+        return CancelJoinOverInternetAck.fromPartial(base !== null && base !== void 0 ? base : {});
+    },
+    fromPartial: function (object) {
+        var _a;
+        var message = createBaseCancelJoinOverInternetAck();
         message.inviteId = (_a = object.inviteId) !== null && _a !== void 0 ? _a : Buffer.alloc(0);
         return message;
     },

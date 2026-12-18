@@ -289,6 +289,13 @@ test('deny: inviter denies the invite', async () => {
   assert.equal(lastError.code, failedUpdate.error)
   assert.equal(lastError.code, 'INVITE_DENIED_BY_INVITER_ERROR')
 
+  // A plain invitor deny is not an AlreadyJoinedError and must not carry a
+  // projectId — that field is only populated for the already_joined reason.
+  assert.ok(!(lastError instanceof AlreadyJoinedError))
+  assert.equal('projectId' in lastError, false)
+  assert.ok(failedUpdate)
+  assert.equal('projectId' in failedUpdate, false)
+
   // Failed requests persist in pending until the next createJoinRequest
   const failed = joiner.getJoinRequestById(ctx.inviteId.toString('hex'))
   assert.equal(failed.status, 'failed', 'expected failed status')
@@ -344,6 +351,61 @@ test('deny: inviter auto-denies an already-joined peer', async () => {
   // denyAck was sent for the auto-deny, and the connection was torn down
   assert.equal(mockRpc.denyAckCalls.length, 1)
   assert.deepEqual(mockRpc.disconnectCalls, [identityKey])
+
+  ctx.connection.end()
+})
+
+test('deny: auto-deny already-joined peer bubbles the project id onto the error and the failed request', async () => {
+  const ctx = makeTestContext()
+  const inviteApi = new MockInviteApi({ projectId: ctx.projectId })
+  const mockRpc = new MockInviteLinkRPC({
+    inviteApi,
+    denyReason: 'already_joined',
+    denyProjectId: ctx.projectId,
+  })
+
+  const joiner = new InviteLinkJoiner({
+    connectPeer: async () => ctx.connection,
+    inviteApi: /** @type {InviteApi} */ (/** @type {unknown} */ (inviteApi)),
+    inviteLinkRPC: /** @type {any} */ (mockRpc),
+    getDeviceInfo: async () => ({ name: 'invitee' }),
+  })
+
+  /** @type {KnownError|undefined} */
+  let lastError
+  joiner.on('join-request-error', (error) => {
+    lastError = error
+  })
+
+  const onFailed = pEvent(joiner, 'join-request-update', {
+    timeout: 1000,
+    filter: ({ status }) => status === 'failed',
+  })
+
+  joiner.createJoinRequest(ctx.url)
+
+  await onFailed
+
+  // The already_joined deny resolves to an AlreadyJoinedError...
+  assert.ok(lastError)
+  assert.equal(lastError.code, AlreadyJoinedError.code)
+  assert.ok(lastError instanceof AlreadyJoinedError)
+
+  // ...that carries the project id from the deny so the app can name it.
+  const alreadyJoined =
+    /** @type {InstanceType<typeof AlreadyJoinedError> & { inviteId: string, projectId: string }} */ (
+      lastError
+    )
+  assert.equal(alreadyJoined.projectId, ctx.projectId)
+
+  // inviteId is still attached to disambiguate concurrent join requests.
+  assert.equal(alreadyJoined.inviteId, ctx.inviteId.toString('hex'))
+
+  // The failed JoinRequest records the project id alongside the error code.
+  const failed = joiner.getJoinRequestById(ctx.inviteId.toString('hex'))
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.error, AlreadyJoinedError.code)
+  assert.equal(failed.projectId, ctx.projectId)
 
   ctx.connection.end()
 })
@@ -570,7 +632,7 @@ test('a new join request is allowed for the same invite after a previous failure
   assert.equal(fresh.status, 'connecting')
   assert.equal(fresh.inviteId, inviteId)
 
-  joiner.cancelJoinRequest(inviteId)
+  await joiner.cancelJoinRequest(inviteId)
   ctx.connection.end()
 })
 
@@ -631,10 +693,69 @@ test('cancel leaves the request in the list as failed', async () => {
     timeout: 1000,
     filter: ({ status }) => status === 'failed',
   })
-  joiner.cancelJoinRequest(inviteId)
-  await onFailed
+  // Await the cancellation together with the failed update: the error is
+  // emitted synchronously by cancelJoinRequest, so awaiting them separately
+  // would leave rejections unhandled in between
+  await Promise.all([joiner.cancelJoinRequest(inviteId), onFailed])
 
   // The cancelled request lingers in the list as failed (it is not removed)
+  const cancelled = joiner.getJoinRequestById(inviteId)
+  if (cancelled.status !== 'failed') throw new Error('expected failed status')
+  assert.equal(cancelled.error, JoinProjectCancelledError.code)
+
+  // The invitor is told about the cancellation (by identity key), and the
+  // connection is disconnected when the request aborts
+  const identityKey = ctx.authenticatedPublicKey.toString('hex')
+  assert.deepEqual(mockRpc.cancelJoinCalls, [
+    { inviteId: ctx.inviteId, deviceId: identityKey },
+  ])
+  assert.deepEqual(mockRpc.disconnectCalls, [identityKey])
+
+  ctx.connection.end()
+})
+
+test('cancel during an un-raced step stops the flow before redeem', async () => {
+  const ctx = makeTestContext()
+  const inviteApi = new MockInviteApi({ projectId: ctx.projectId })
+  /** @type {() => Promise<unknown>} */
+  let releaseWaitForPeer = () => Promise.resolve()
+  const waitForPeerGate = new Promise((resolve) => {
+    releaseWaitForPeer = () => {
+      resolve(null)
+      // The flow's post-gate work (status check + early return) is all
+      // microtasks, so this callback is guaranteed to run after it
+      return new Promise((resolveDone) => setImmediate(resolveDone))
+    }
+  })
+  const mockRpc = new MockInviteLinkRPC({
+    inviteApi,
+    waitForPeerGate,
+  })
+
+  const joiner = new InviteLinkJoiner({
+    connectPeer: async () => ctx.connection,
+    inviteApi: /** @type {InviteApi} */ (/** @type {unknown} */ (inviteApi)),
+    inviteLinkRPC: /** @type {any} */ (mockRpc),
+    getDeviceInfo: async () => ({ name: 'invitee' }),
+  })
+
+  const inviteId = ctx.inviteId.toString('hex')
+
+  // Wait until the flow reaches the gated waitForPeer
+  const onWaitingForPeer = pEvent(mockRpc, 'wait-for-peer', { timeout: 1000 })
+
+  joiner.createJoinRequest(ctx.url)
+
+  await onWaitingForPeer
+
+  await joiner.cancelJoinRequest(inviteId)
+
+  // Release the gate; the flow should notice the cancellation before redeeming
+  await releaseWaitForPeer()
+
+  assert.equal(mockRpc.redeemCalls.length, 0)
+  assert.equal(mockRpc.markReadyCalls.length, 0)
+
   const cancelled = joiner.getJoinRequestById(inviteId)
   if (cancelled.status !== 'failed') throw new Error('expected failed status')
   assert.equal(cancelled.error, JoinProjectCancelledError.code)

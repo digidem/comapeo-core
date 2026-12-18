@@ -2,7 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import pDefer from 'p-defer'
 import { KeyManager } from '@comapeo/crypto'
-import { NamespaceSyncState } from '../../src/sync/namespace-sync-state.js'
+import {
+  NamespaceSyncState,
+  combineStatus,
+} from '../../src/sync/namespace-sync-state.js'
 import {
   createCoreManager,
   waitForCores,
@@ -252,4 +255,22 @@ test("state includes a core's blocks once its bitfield has loaded", async (t) =>
   await new Promise((resolve) => setImmediate(resolve))
 
   assert.equal(syncState.getState().localState.have, 2)
+})
+
+test("a peer's status for a namespace does not depend on the order of its cores", () => {
+  /** @typedef {import('../../src/sync/core-sync-state.js').PeerNamespaceState['status']} Status */
+  /** @type {Array<[Status[], Status]>} */
+  const cases = [
+    [['stopped', 'stopped'], 'stopped'],
+    [['started', 'started'], 'started'],
+    [['stopped', 'started'], 'started'],
+    [['stopped', 'starting'], 'starting'],
+    [['started', 'starting'], 'starting'],
+    [['stopped', 'started', 'starting'], 'starting'],
+  ]
+  for (const [statuses, expected] of cases) {
+    for (const ordered of [statuses, [...statuses].reverse()]) {
+      assert.equal(ordered.reduce(combineStatus), expected, ordered.join(', '))
+    }
+  }
 })
