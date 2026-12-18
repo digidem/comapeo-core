@@ -113,15 +113,29 @@ export function isSyncedWithPeer(state, { peerId }, namespaces) {
  *
  * Namespaces the peer is blocked in are skipped.
  *
+ * With `requireOpen`, a namespace that is not replicating with the peer is
+ * not finished. Used before closing a server connection, which must not be
+ * closed in the time before its namespaces have opened.
+ *
  * @param {State} state
  * @param {Pick<PeerSyncController, 'peerId' | 'syncCapability'>} peer
  * @param {ReadonlyArray<Namespace>} namespaces
+ * @param {object} [opts]
+ * @param {boolean} [opts.requireOpen]
  */
-export function isPeerFinished(state, { peerId, syncCapability }, namespaces) {
+export function isPeerFinished(
+  state,
+  { peerId, syncCapability },
+  namespaces,
+  { requireOpen = false } = {}
+) {
   for (const ns of namespaces) {
     if (syncCapability[ns] === 'blocked') continue
     const remoteState = getOwn(state[ns].remoteStates, peerId)
-    if (!remoteState || remoteState.status === 'stopped') continue
+    if (!remoteState || remoteState.status === 'stopped') {
+      if (requireOpen) return false
+      continue
+    }
     if (remoteState.status === 'starting') return false
     if (remoteState.want || remoteState.wanted) return false
   }
@@ -150,16 +164,18 @@ export function getDataSyncActivity(state) {
 }
 
 /**
- * Changes whenever data moves between us and one peer, in either direction.
- * Used to tell whether a peer that is replicating data with us has stalled.
+ * Changes whenever data moves between us and one peer in the given
+ * namespaces, in either direction. Used to tell whether a peer or server we
+ * are waiting on to finish has stalled.
  *
  * @param {State} state
  * @param {string} peerId
+ * @param {ReadonlyArray<Namespace>} namespaces
  * @returns {string}
  */
-export function getPeerDataSyncActivity(state, peerId) {
+export function getPeerSyncActivity(state, peerId, namespaces) {
   let activity = ''
-  for (const ns of DATA_NAMESPACES) {
+  for (const ns of namespaces) {
     const remoteState = getOwn(state[ns].remoteStates, peerId)
     if (!remoteState) continue
     // `have` only goes up, so a block sent while another becomes wanted still
