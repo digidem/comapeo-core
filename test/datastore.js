@@ -6,6 +6,8 @@ import { createCoreManager } from './helpers/core-manager.js'
 import { getVersionId } from '@comapeo/schema'
 import { once } from 'events'
 import RAM from 'random-access-memory'
+import { temporaryDirectory } from 'tempy'
+import { setTimeout as delay } from 'node:timers/promises'
 import { discoveryKey } from 'hypercore-crypto'
 import { omit } from '../src/lib/omit.js'
 
@@ -199,4 +201,28 @@ test('re-indexing', async (t) => {
   t.after(() => dataStore3.close())
   await once(dataStore3.indexer, 'idle')
   assert.deepEqual(indexedVersionIds, [written.versionId], 're-indexing occurs')
+})
+
+test('a failed write does not stop later writes being indexed', async (t) => {
+  const cm = createCoreManager(t)
+  const writerCore = cm.getWriterCore('data').core
+  await writerCore.ready()
+  const dataStore = new DataStore({
+    coreManager: cm,
+    namespace: 'data',
+    batch: async () => ({}),
+    storage: temporaryDirectory(),
+    reindex: false,
+  })
+  t.after(() => dataStore.close())
+  const append = mock.method(writerCore, 'append', async () => {
+    throw new Error('disk full')
+  })
+  await assert.rejects(dataStore.write(obs), /disk full/)
+  append.mock.restore()
+  const written = await Promise.race([
+    dataStore.write(obs),
+    delay(2000, null, { ref: false }),
+  ])
+  assert(written, 'a write after a failed write resolves')
 })
