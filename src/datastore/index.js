@@ -159,11 +159,17 @@ export class DataStore extends TypedEmitter {
     // same tick, so we can't know their index before append resolves.
     const deferredAppend = pDefer()
     this.#pendingAppends.add(deferredAppend.promise)
-    const { length } = await this.#writerCore.append(block)
-    deferredAppend.resolve()
-    this.#pendingAppends.delete(deferredAppend.promise)
+    let appended
+    // Not `append().finally()`: the batch must not resume before this write is
+    // in #pendingIndex below.
+    try {
+      appended = await this.#writerCore.append(block)
+    } finally {
+      deferredAppend.resolve()
+      this.#pendingAppends.delete(deferredAppend.promise)
+    }
 
-    const index = length - 1
+    const index = appended.length - 1
     const coreDiscoveryKey = this.#writerCore.discoveryKey
     if (!coreDiscoveryKey) {
       throw new WriterCoreNotReadyError()
