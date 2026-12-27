@@ -214,7 +214,8 @@ test('a failed write does not stop later writes being indexed', async (t) => {
     storage: temporaryDirectory(),
     reindex: false,
   })
-  t.after(() => dataStore.close())
+  // If this test fails, close() waits for ever on the stuck batch
+  t.after(() => dataStore.close(), { timeout: 5000 })
   const append = mock.method(writerCore, 'append', async () => {
     throw new Error('disk full')
   })
